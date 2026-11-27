@@ -1,0 +1,6 @@
+{
+  "name": "ASL Beats",
+  "description": "Multi-provider music streaming, synchronized lyrics, AudioLab DSP/Equalizer, and BYOK AI player made by Arpan Sahil Lakra (ASL).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
