@@ -36,3 +36,8 @@ jobs:
           name: app-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+- name: Inspect repository structure
+        run: |
+          pwd
+          ls -la
+          find . -maxdepth 4 -not -path '*/.*'
