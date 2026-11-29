@@ -350,11 +350,15 @@ internal class CanvasVideoSession(
     fun removeListener(listener: Player.Listener) = handler.post { player?.removeListener(listener) }
 
     fun load(mediaItem: MediaItem, playing: Boolean) = handler.post {
-        player?.apply {
-            stop()
-            setMediaItem(mediaItem)
-            prepare()
-            playWhenReady = playing
+        runCatching {
+            player?.apply {
+                stop()
+                setMediaItem(mediaItem)
+                prepare()
+                playWhenReady = playing
+            }
+        }.onFailure { throwable ->
+            timber.log.Timber.w(throwable, "CanvasVideoSession failed to load media item")
         }
     }
 

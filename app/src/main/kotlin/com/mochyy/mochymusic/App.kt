@@ -133,6 +133,13 @@ class App : Application(), SingletonImageLoader.Factory {
             runCatching { com.mochyy.mochymusic.importer.LocalArtwork.repair(this@App, musicDatabase) }
                 .onFailure { Timber.w(it, "Repairing local covers failed") }
         }
+
+        applicationScope.launch(Dispatchers.IO) {
+            // Initialize Google Mobile Ads SDK off the main thread so startup stays responsive.
+            runCatching {
+                com.google.android.gms.ads.MobileAds.initialize(this@App) {}
+            }.onFailure { Timber.w(it, "Google Mobile Ads initialization skipped") }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

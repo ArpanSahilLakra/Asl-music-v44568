@@ -7,6 +7,8 @@
 <!-- Translators: Do not modify this file for translations, use InnerTune's Weblate instead. -->
 
 <resources>
+    <string name="app_name">ASL Beats</string>
+
     <!-- Bottom navigation -->
     <string name="home">Home</string>
     <string name="music">Music</string>
@@ -417,4 +419,6 @@
     <string name="module_use">Use module</string>
     <string name="modules_find_more_desc">Browse and install additional audio source modules</string>
     <string name="modules_intro">Extend ASL Beats with external audio source modules</string>
+    <string name="admob_banner_unit_id" translatable="false">ca-app-pub-6475377912434385/5895718607</string>
+    <string name="ad_banner_content_description">Sponsored banner advertisement</string>
 </resources>

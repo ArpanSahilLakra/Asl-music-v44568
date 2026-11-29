@@ -214,7 +214,7 @@ dependencies {
 
     implementation(libs.media3)
     implementation(libs.media3.session)
-    // implementation(libs.media3.hls)
+    implementation(libs.media3.hls)
     implementation(libs.media3.dash)
     implementation(libs.media3.ui)
     implementation(libs.media3.okhttp)
@@ -259,6 +259,7 @@ dependencies {
     // implementation(libs.firebase.ai) // Replaced by BYOK multi-provider UnifiedAiClient
     implementation(libs.firebase.appcheck.recaptcha)
     implementation(libs.firebase.appcheck.debug)
+    implementation(libs.play.services.ads)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.room.testing)

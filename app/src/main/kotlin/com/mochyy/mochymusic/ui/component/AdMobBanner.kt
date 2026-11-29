@@ -1,0 +1,156 @@
+package com.mochyy.mochymusic.ui.component
+
+import android.view.ViewGroup
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
+import com.mochyy.mochymusic.R
+import timber.log.Timber
+
+/**
+ * Adaptive Google AdMob banner wrapped cleanly for Jetpack Compose.
+ *
+ * Uses [BoxWithConstraints] to compute the anchored adaptive banner width dynamically,
+ * forwards lifecycle pause/resume/destroy events to [AdView], and collapses seamlessly
+ * when offline, in Compose previews, or if ad loading fails.
+ */
+@Composable
+fun AdMobBanner(
+    modifier: Modifier = Modifier,
+    adUnitId: String = stringResource(R.string.admob_banner_unit_id),
+) {
+    if (LocalInspectionMode.current || adUnitId.isBlank()) return
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val bannerDescription = stringResource(R.string.ad_banner_content_description)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("admob_banner_container")
+            .semantics { contentDescription = bannerDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        val horizontalInsetDp = 16
+        val availableWidthDp = (maxWidth.value.toInt() - horizontalInsetDp * 2)
+            .coerceIn(320, 600)
+
+        var isLoaded by remember(adUnitId, availableWidthDp) { mutableStateOf(false) }
+        var hasFailed by remember(adUnitId, availableWidthDp) { mutableStateOf(false) }
+
+        val adView = remember(context, adUnitId, availableWidthDp) {
+            runCatching {
+                val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+                    context,
+                    availableWidthDp,
+                )
+                AdView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                    this.adUnitId = adUnitId
+                    setAdSize(adSize)
+                    adListener = object : AdListener() {
+                        override fun onAdLoaded() {
+                            isLoaded = true
+                            hasFailed = false
+                        }
+
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            Timber.d("AdMobBanner failed to load: code=%d msg=%s", error.code, error.message)
+                            isLoaded = false
+                            hasFailed = true
+                        }
+                    }
+                    loadAd(AdRequest.Builder().build())
+                }
+            }.onFailure { throwable ->
+                Timber.w(throwable, "AdMobBanner could not initialize AdView")
+                hasFailed = true
+            }.getOrNull()
+        }
+
+        if (adView == null || hasFailed) {
+            DisposableEffect(adView) {
+                onDispose {
+                    runCatching { adView?.destroy() }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        DisposableEffect(lifecycleOwner, adView) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> runCatching { adView.resume() }
+                    Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                runCatching { adView.destroy() }
+            }
+        }
+
+        val containerModifier = if (isLoaded) {
+            Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        } else {
+            Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxWidth()
+                .wrapContentHeight()
+        }
+
+        Box(
+            modifier = containerModifier,
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                factory = { adView },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight(),
+            )
+        }
+    }
+}

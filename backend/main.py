@@ -6,6 +6,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from ytmusicapi import YTMusic
 
 from ai_proxy import router as ai_proxy_router
@@ -316,3 +317,11 @@ async def get_radio_recommendations(
             detail=f"No radio recommendations available for '{clean_id}'.",
         )
     return normalized
+
+
+@app.get("/app-ads.txt", response_class=PlainTextResponse)
+async def get_app_ads_txt() -> PlainTextResponse:
+    return PlainTextResponse(
+        content="google.com, pub-6475377912434385, DIRECT, f08c47fec0942fa0\n",
+        media_type="text/plain; charset=utf-8",
+    )

@@ -1409,6 +1409,9 @@ fun HomeScreen(
                             navController = navController,
                         )
                     }
+                    item(key = "admob_home_banner", contentType = "ad_banner") {
+                        com.mochyy.mochymusic.ui.component.AdMobBanner()
+                    }
                 }
 
                 // nothing but bones while the launch intro plays; the rows reveal once it lands
