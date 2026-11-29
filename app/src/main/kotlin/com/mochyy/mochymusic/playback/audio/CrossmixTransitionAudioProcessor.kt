@@ -88,6 +88,7 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
 
     private var sampleRate = 0
     private var channels = 0
+    private var buffer: ByteBuffer = EmptyBuffer
     private var outputBuffer = EmptyBuffer
     private var inputEnded = false
 
@@ -247,9 +248,10 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
     }
 
     private fun replaceOutputBuffer(size: Int): ByteBuffer {
-        if (outputBuffer.capacity() < size) outputBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
-        else outputBuffer.clear()
-        return outputBuffer
+        if (buffer.capacity() < size) buffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        else buffer.clear()
+        outputBuffer = buffer
+        return buffer
     }
 
     /** all the DSP state for one side. sized for the sample rate when a transition is armed */

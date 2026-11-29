@@ -80,7 +80,7 @@ extensions.configure<ApplicationExtension> {
             signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            isCrunchPngs = true
+            isCrunchPngs = false
             isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles("proguard-rules.pro")
@@ -264,4 +264,21 @@ dependencies {
     testImplementation(libs.room.testing)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.runner)
+}
+
+val copyDebugApkToRoot by tasks.registering {
+    val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+    val destinationApk = rootProject.layout.projectDirectory.file("app-debug.apk")
+    inputs.file(sourceApk)
+    outputs.file(destinationApk)
+    doLast {
+        val src = sourceApk.get().asFile
+        if (src.exists()) {
+            src.copyTo(destinationApk.asFile, overwrite = true)
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy(copyDebugApkToRoot)
 }

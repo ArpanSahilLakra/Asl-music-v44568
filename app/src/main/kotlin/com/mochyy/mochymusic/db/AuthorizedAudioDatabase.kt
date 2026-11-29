@@ -248,15 +248,30 @@ class AuthorizedAudioRepository @Inject constructor(
     fun observeBySongId(songId: String): Flow<AuthorizedAudioCacheEntity?> =
         dao.observeBySongId(songId)
 
+    companion object {
+        internal const val REMOTE_STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
+    }
+
+    private suspend fun AuthorizedAudioCacheEntity.takeIfFresh(): AudioSourceResult.AuthorizedStream? {
+        val stream = toAuthorizedStream()
+        if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) return stream
+        val ageMs = System.currentTimeMillis() - updatedAt
+        if (ageMs > REMOTE_STREAM_CACHE_TTL_MS) {
+            runCatching { dao.deleteBySongId(songId) }
+            return null
+        }
+        return stream
+    }
+
     suspend fun getCachedStream(
         songId: String,
         normalizedTitle: String,
         normalizedArtist: String,
     ): AudioSourceResult.AuthorizedStream? {
-        dao.getBySongId(songId)?.let { return it.toAuthorizedStream() }
+        dao.getBySongId(songId)?.takeIfFresh()?.let { return it }
         if (normalizedTitle.isNotBlank()) {
-            dao.findByNormalizedMetadata(normalizedTitle, normalizedArtist)?.let {
-                return it.toAuthorizedStream()
+            dao.findByNormalizedMetadata(normalizedTitle, normalizedArtist)?.takeIfFresh()?.let {
+                return it
             }
         }
         return null

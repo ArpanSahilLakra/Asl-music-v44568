@@ -38,7 +38,8 @@ object AppLanguage {
     /** The device language, not the app's override. */
     fun systemLocale(context: Context): Locale {
         val locales = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.getSystemService(LocaleManager::class.java).systemLocales
+            context.getSystemService(LocaleManager::class.java)?.systemLocales
+                ?: Resources.getSystem().configuration.locales
         } else {
             Resources.getSystem().configuration.locales
         }
@@ -48,8 +49,8 @@ object AppLanguage {
     /** SYSTEM_DEFAULT is distinct from explicitly choosing English. */
     fun selection(context: Context): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val locales = context.getSystemService(LocaleManager::class.java).applicationLocales
-            return if (locales.isEmpty) SYSTEM_DEFAULT else locales[0]?.toLanguageTag() ?: SYSTEM_DEFAULT
+            val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+            return if (locales == null || locales.isEmpty) SYSTEM_DEFAULT else locales[0]?.toLanguageTag() ?: SYSTEM_DEFAULT
         }
         // Read the store itself, not the asynchronous UI cache: Activity recreation may follow
         // immediately after a completed edit, before the cache's collector has caught up.
@@ -82,7 +83,7 @@ object AppLanguage {
                     application.dataStore.edit { it[migratedToPlatformKey] = true }
                 }
                 val manager = application.getSystemService(LocaleManager::class.java)
-                if (manager.applicationLocales.isEmpty && !previous.isNullOrBlank() && previous != SYSTEM_DEFAULT) {
+                if (manager != null && manager.applicationLocales.isEmpty && !previous.isNullOrBlank() && previous != SYSTEM_DEFAULT) {
                     manager.applicationLocales = LocaleList.forLanguageTags(previous)
                 }
             }

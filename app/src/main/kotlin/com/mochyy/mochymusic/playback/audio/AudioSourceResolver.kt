@@ -33,6 +33,7 @@ class AudioSourceResolver @Inject constructor(
     private val authorizedAudioRepository: AuthorizedAudioRepository? = null,
 ) : AudioSourceResolverContract {
     private val resolvedCache = ConcurrentHashMap<String, AudioSourceResult.AuthorizedStream>()
+    private val failedStreamUris = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val _unavailableNotice = MutableStateFlow<UnavailablePlaybackNotice?>(null)
     override val unavailableNotice: StateFlow<UnavailablePlaybackNotice?> = _unavailableNotice.asStateFlow()
@@ -47,6 +48,19 @@ class AudioSourceResolver @Inject constructor(
 
     override fun getCachedAuthorizedStream(songId: String): AudioSourceResult.AuthorizedStream? =
         resolvedCache[songId]
+
+    /**
+     * Evicts a cached authorized stream for [songId] (for example after an HTTP/IO playback error)
+     * and remembers [failedUri] so the next resolution attempt falls back to a fresh or alternate
+     * stream variant/provider rather than retrying the exact same failing URL.
+     */
+    fun invalidateStream(songId: String, failedUri: String? = null) {
+        val removed = resolvedCache.remove(songId)
+        val uriToExclude = failedUri?.takeIf { it.isNotBlank() } ?: removed?.uri?.takeIf { it.isNotBlank() }
+        if (uriToExclude != null) {
+            failedStreamUris.getOrPut(songId) { ConcurrentHashMap.newKeySet() }.add(uriToExclude)
+        }
+    }
 
     override suspend fun resolveToMedia3Item(
         mediaItem: MediaItem,
@@ -114,7 +128,8 @@ class AudioSourceResolver @Inject constructor(
         metadata: MediaMetadata,
         emitUnavailableUiNotice: Boolean,
     ): AudioSourceResult {
-        resolvedCache[metadata.id]?.let { cached ->
+        val excludedUris = failedStreamUris[metadata.id]?.toSet().orEmpty()
+        resolvedCache[metadata.id]?.takeIf { it.uri !in excludedUris }?.let { cached ->
             _activeAuthorizedSource.value = cached
             _unavailableNotice.value = null
             return cached
@@ -145,7 +160,7 @@ class AudioSourceResolver @Inject constructor(
             return enriched
         }
 
-        // 2. Check persisted SQLite authorized audio cache
+        // 2. Check persisted SQLite authorized audio cache (skip any previously failed or unreachable URI)
         val sqlCached = runCatching {
             authorizedAudioRepository?.getCachedStream(
                 songId = metadata.id,
@@ -154,14 +169,31 @@ class AudioSourceResolver @Inject constructor(
             )
         }.getOrNull()
         if (sqlCached != null) {
-            resolvedCache[metadata.id] = sqlCached
-            _activeAuthorizedSource.value = sqlCached
-            _unavailableNotice.value = null
-            return sqlCached
+            val isLocalCached = sqlCached.sourceType == AuthorizedSourceType.LOCAL_DEVICE
+            val verifiedStream = when {
+                sqlCached.uri in excludedUris -> null
+                isLocalCached -> sqlCached
+                else -> {
+                    val probe = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        licensedAudioProvider.probeStreamUrl(sqlCached.uri)
+                    }
+                    probe.playableUrl?.takeIf { it !in excludedUris }?.let { finalUrl ->
+                        sqlCached.copy(uri = finalUrl)
+                    }
+                }
+            }
+            if (verifiedStream != null) {
+                resolvedCache[metadata.id] = verifiedStream
+                _activeAuthorizedSource.value = verifiedStream
+                _unavailableNotice.value = null
+                return verifiedStream
+            } else {
+                runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
+            }
         }
 
         // 3. Check independently authorized Creative Commons / public stream provider
-        licensedAudioProvider.resolve(metadata)?.let { licensedStream ->
+        licensedAudioProvider.resolve(metadata, excludedUris)?.let { licensedStream ->
             val enriched = licensedStream.copy(
                 matchedTrackId = metadata.id,
                 artworkUrl = licensedStream.artworkUrl ?: metadata.thumbnailUrl,

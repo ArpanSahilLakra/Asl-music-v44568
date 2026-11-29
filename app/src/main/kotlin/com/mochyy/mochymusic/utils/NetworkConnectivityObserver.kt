@@ -22,12 +22,22 @@ class NetworkConnectivityObserver(context: Context) {
             _networkStatus.trySend(true)
         }
 
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isCaptivePortal = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            _networkStatus.trySend(hasInternet && !isCaptivePortal)
+        }
+
         override fun onLost(network: Network) {
-            _networkStatus.trySend(false)
+            _networkStatus.trySend(isCurrentlyConnected())
         }
     }
 
     init {
+        // Emit initial status BEFORE registering callback so an immediate onAvailable()
+        // delivery is never clobbered by a synchronous false on the conflated channel.
+        _networkStatus.trySend(isCurrentlyConnected())
+
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -36,29 +46,26 @@ class NetworkConnectivityObserver(context: Context) {
         try {
             connectivityManager.registerNetworkCallback(request, networkCallback)
         } catch (e: Exception) {
-
             _networkStatus.trySend(true)
         }
-
-        val isInitiallyConnected = isCurrentlyConnected()
-        _networkStatus.trySend(isInitiallyConnected)
     }
 
     fun unregister() {
-        connectivityManager.unregisterNetworkCallback(networkCallback)
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
     }
 
     fun isCurrentlyConnected(): Boolean {
         return try {
-            val activeNetwork = connectivityManager.activeNetwork
-            val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
+            val activeNetwork = connectivityManager.activeNetwork ?: return false
+            val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
 
-            val hasInternet = networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isCaptivePortal = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
 
-            val isValidated =
-                networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-
-            hasInternet && isValidated
+            // Do not strictly require NET_CAPABILITY_VALIDATED: Android emulators and proxied
+            // networks frequently report NET_CAPABILITY_INTERNET without VALIDATED even though
+            // HTTPS streaming works normally.
+            hasInternet && !isCaptivePortal
         } catch (e: Exception) {
             false
         }

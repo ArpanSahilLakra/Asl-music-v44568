@@ -401,10 +401,11 @@ class MusicService :
     /** A stream that failed and is counting down to a skip; null when nothing has failed. */
     val streamFailure = MutableStateFlow<StreamFailure?>(null)
     private var failureJob: Job? = null
-    private val isNetworkConnected = MutableStateFlow(false)
+    private val isNetworkConnected = MutableStateFlow(true)
 
-    private lateinit var audioQuality: com.mochyy.mochymusic.constants.AudioQuality
-    private lateinit var ipVersion: IpVersion
+    private var audioQuality: com.mochyy.mochymusic.constants.AudioQuality =
+        com.mochyy.mochymusic.constants.AudioQuality.AUTO
+    private var ipVersion: IpVersion = IpVersion.AUTO
 
     private var currentQueue: Queue = EmptyQueue
     var queueTitle: String? = null
@@ -712,7 +713,7 @@ class MusicService :
     private val bypassCacheForQualityChange = mutableSetOf<String>()
 
     private var currentMediaIdRetryCount = mutableMapOf<String, Int>()
-    private val MAX_RETRY_PER_SONG = 3
+    private val MAX_RETRY_PER_SONG = 5
     private val RETRY_DELAY_MS = 1000L
     private val STREAM_RETRY_INTERVAL_MS = 5000L
 
@@ -854,10 +855,11 @@ class MusicService :
 
         val sessionToken = SessionToken(this, ComponentName(this, MusicService::class.java))
         val controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
-        controllerFuture.addListener({ controllerFuture.get() }, MoreExecutors.directExecutor())
+        controllerFuture.addListener({ runCatching { controllerFuture.get() } }, MoreExecutors.directExecutor())
 
         connectivityManager = getSystemService()!!
         connectivityObserver = NetworkConnectivityObserver(this)
+        isNetworkConnected.value = connectivityObserver.isCurrentlyConnected()
 
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
 
@@ -946,6 +948,7 @@ class MusicService :
                 }
         }
 
+        var isFirstIpVersionEmit = true
         scope.launch {
             dataStore.data
                 .map { it[IpVersionKey]?.toEnum(IpVersion.AUTO) ?: IpVersion.AUTO }
@@ -954,23 +957,25 @@ class MusicService :
                     val oldIpVersion = ipVersion
                     ipVersion = newIpVersion
 
-                    if (isFirstQualityEmit) return@collect
+                    if (isFirstIpVersionEmit) {
+                        isFirstIpVersionEmit = false
+                        Timber.tag("MusicService").i("IP VERSION INIT: $newIpVersion")
+                        return@collect
+                    }
 
                     Timber.tag("MusicService").i("IP VERSION CHANGED: $oldIpVersion -> $newIpVersion")
 
                     val mediaId = player.currentMediaItem?.mediaId ?: return@collect
                     val currentPosition = player.currentPosition
                     val currentIndex = player.currentMediaItemIndex
-                    val wasPlaying = player.isPlaying
+                    val wasPlaying = player.playWhenReady
 
                     songUrlCache.remove(mediaId)
 
                     player.stop()
                     player.seekTo(currentIndex, currentPosition)
                     player.prepare()
-                    if (wasPlaying) {
-                        player.play()
-                    }
+                    player.playWhenReady = wasPlaying
                 }
         }
 
@@ -1191,7 +1196,7 @@ class MusicService :
 
                         scope.launch {
                             playerInitialized.first { it }
-                            if (isActive && !alarmPlaybackRequested) {
+                            if (isActive && !alarmPlaybackRequested && queueGeneration == 0 && player.mediaItemCount == 0 && !player.playWhenReady) {
                                 playQueue(
                                     queue = restoredQueue,
                                     playWhenReady = false,
@@ -1238,7 +1243,7 @@ class MusicService :
                         }
                     }
                 }.onSuccess { playerState ->
-
+                    val restoreGeneration = queueGeneration
                     scope.launch {
                         delay(1000)
 
@@ -1247,7 +1252,11 @@ class MusicService :
                         // (PlayerVolumeKey, read at start) stands otherwise
                         if (playerState.volume >= MinRestoredVolume) playerVolume.value = playerState.volume
 
-                        if (playerState.currentMediaItemIndex < player.mediaItemCount) {
+                        // Do not disrupt playback if the user already started a new queue or playback
+                        if (queueGeneration == restoreGeneration &&
+                            !player.playWhenReady &&
+                            playerState.currentMediaItemIndex < player.mediaItemCount
+                        ) {
                             player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
                         }
                     }
@@ -1294,49 +1303,51 @@ class MusicService :
         val spectrum = com.mochyy.mochymusic.playback.audio.AudioSpectrum()
         val inspector = StreamInspector()
 
-        val hapticVibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-            vibratorManager.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
+        val hapticVibrator: Vibrator? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
 
         hapticAudioProcessor = HapticAudioProcessor { amplitude, isBassKick ->
             scope.launch(Dispatchers.Default) {
                 delay(150)
                 try {
-                    if (hapticVibrator.hasVibrator()) {
+                    val vibrator = hapticVibrator ?: return@launch
+                    if (vibrator.hasVibrator()) {
                         val scale = (amplitude / 255f).coerceIn(0.01f, 1f)
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            if (isBassKick && hapticVibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)) {
+                            if (isBassKick && vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)) {
 
                                 val effect = VibrationEffect.startComposition()
                                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, scale)
                                     .compose()
-                                hapticVibrator.vibrate(effect)
-                            } else if (hapticVibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)) {
+                                vibrator.vibrate(effect)
+                            } else if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)) {
 
                                 val effect = VibrationEffect.startComposition()
                                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale)
                                     .compose()
-                                hapticVibrator.vibrate(effect)
-                            } else if (hapticVibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK)) {
+                                vibrator.vibrate(effect)
+                            } else if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK)) {
                                 val effect = VibrationEffect.startComposition()
                                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, scale)
                                     .compose()
-                                hapticVibrator.vibrate(effect)
-                            } else if (hapticVibrator.hasAmplitudeControl()) {
-                                hapticVibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
+                                vibrator.vibrate(effect)
+                            } else if (vibrator.hasAmplitudeControl()) {
+                                vibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
                             }
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hapticVibrator.hasAmplitudeControl()) {
-                            hapticVibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
                         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && isBassKick) {
                             // Android 7 has no VibrationEffect, so it gets a plain buzz on the kick only.
                             // Newer phones without amplitude control stay silent, as they always have.
                             @Suppress("DEPRECATION")
-                            hapticVibrator.vibrate(20)
+                            vibrator.vibrate(20)
                         }
                     }
                 } catch (e: Exception) {
@@ -1361,13 +1372,14 @@ class MusicService :
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
-                /* handleAudioFocus = */ true,
+                // MusicService owns AudioFocus via audioFocusRequest (requestAudioFocus/handleAudioFocusChange).
+                // Enabling ExoPlayer's internal AudioFocusManager simultaneously causes two focus requests
+                // to collide on playback start, sending AUDIOFOCUS_LOSS back to ExoPlayer and immediately auto-pausing.
+                /* handleAudioFocus = */ false,
             )
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
             .setDeviceVolumeControlEnabled(true)
-            // wake the playback loop when the audio buffer needs more, not every 10 ms: it was a third of a core in the background
-            .experimentalSetDynamicSchedulingEnabled(true)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -1590,10 +1602,11 @@ class MusicService :
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
-                /* handleAudioFocus = */ true,
+                // Keep ExoPlayer's internal focus manager disabled; MusicService manages audio focus below.
+                /* handleAudioFocus = */ false,
             )
         }
-        if (player.playWhenReady) requestAudioFocus()
+        if (::player.isInitialized && player.playWhenReady) requestAudioFocus()
     }
 
     private fun clearPersistedQueueFiles() {
@@ -1638,14 +1651,16 @@ class MusicService :
         retryJob?.cancel()
 
         if (player.currentMediaItem != null) {
-
-            if (retryCount > 3) {
-                Timber.tag(TAG).d("Retry count > 3, attempting to refresh stream URL")
-                val currentPosition = player.currentPosition
-                player.seekTo(player.currentMediaItemIndex, currentPosition)
+            val shouldResume = player.playWhenReady
+            val currentIndex = player.currentMediaItemIndex
+            val currentPosition = player.currentPosition.coerceAtLeast(0L)
+            if (currentIndex != C.INDEX_UNSET) {
+                player.seekTo(currentIndex, currentPosition)
             }
             player.prepare()
-
+            if (shouldResume && castConnectionHandler?.isCasting?.value != true) {
+                player.playWhenReady = true
+            }
         }
     }
 
@@ -3310,6 +3325,13 @@ class MusicService :
             performAggressiveCacheClear(mediaId)
         }
 
+        // Re-check live connectivity so stale observer state never falsely blocks provider retries.
+        val currentlyConnected = if (::connectivityObserver.isInitialized) {
+            connectivityObserver.isCurrentlyConnected().also { isNetworkConnected.value = it }
+        } else {
+            isNetworkConnected.value
+        }
+
         when {
             isAudioRendererError(error) -> {
                 Timber.tag(TAG).d("AudioTrack error detected (${error.errorCode}), performing safe recovery")
@@ -3332,19 +3354,21 @@ class MusicService :
                 return
             }
 
-            !isNetworkConnected.value || isNetworkRelatedError(error) -> {
-                Timber.tag(TAG).d("Network-related error detected, waiting for connection")
+            !currentlyConnected -> {
+                Timber.tag(TAG).d("Device offline, waiting for connection")
                 waitOnNetworkError()
                 return
             }
         }
 
-        // A file that won't parse is almost always two streams glued together in the cache, which
-        // the clear above has just dropped: a fresh try plays. It used to give up on the spot.
+        // While online, a host timeout, failed connection to one CDN, invalid content-type, bad HTTP
+        // status, or parse error should immediately retry with the next authorized stream provider
+        // instead of stalling in offline mode.
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            isNetworkRelatedError(error) ||
             isContainerParseError(error)) {
-            Timber.tag(TAG).d("IO error detected (${error.errorCode}), attempting recovery")
+            Timber.tag(TAG).d("IO/stream error detected (${error.errorCode}), attempting recovery with next provider")
             handleGenericIOError(mediaId)
             return
         }
@@ -3363,6 +3387,9 @@ class MusicService :
         Timber.tag(TAG).d("Performing aggressive cache clear for $mediaId")
 
         songUrlCache.remove(mediaId)
+        val failedUri = playingStreams.remove(mediaId)?.streamUrl
+        audioSourceResolver.invalidateStream(mediaId, failedUri)
+        dropModuleCache(mediaId)
 
         try {
             playerCache.removeResource(mediaId)
@@ -3387,9 +3414,17 @@ class MusicService :
 
     /** Every source module's cached copy of [mediaId], which lives under its own key. */
     private fun dropModuleCache(mediaId: String) {
-        playerCache.keys
-            .filter { it.startsWith(ModuleCacheKeyPrefix) && it.endsWith("|$mediaId") }
-            .forEach { key -> runCatching { playerCache.removeResource(key) } }
+        val matchingKeys = playerCache.keys.filter { key ->
+            key.startsWith(ModuleCacheKeyPrefix) &&
+                (key.endsWith("|$mediaId") || key.contains("|$mediaId|"))
+        }
+        matchingKeys.forEach { key ->
+            moduleStreamHeaders.remove(key)
+            runCatching { playerCache.removeResource(key) }
+        }
+        moduleStreamHeaders.keys
+            .filter { key -> key.startsWith(ModuleCacheKeyPrefix) && (key.endsWith("|$mediaId") || key.contains("|$mediaId|")) }
+            .forEach { key -> moduleStreamHeaders.remove(key) }
     }
 
     private fun hasExceededRetryLimit(mediaId: String): Boolean {
@@ -3480,6 +3515,7 @@ class MusicService :
         }
 
         incrementRetryCount(mediaId)
+        val shouldResume = player.playWhenReady
         // A song brought back after the app was closed asks its old, expired stream for the place
         // it stopped, which is what answers 416. A fresh stream at the same place plays, so the
         // first retry keeps it; going back to the start used to throw the restored progress away.
@@ -3494,8 +3530,13 @@ class MusicService :
             delay(RETRY_DELAY_MS)
 
             val currentIndex = player.currentMediaItemIndex
-            player.seekTo(currentIndex, if (fromStart) 0 else player.currentPosition)
+            if (currentIndex != C.INDEX_UNSET) {
+                player.seekTo(currentIndex, if (fromStart) 0 else player.currentPosition)
+            }
             player.prepare()
+            if (shouldResume && castConnectionHandler?.isCasting?.value != true) {
+                player.playWhenReady = true
+            }
 
             Timber.tag(TAG).d("Retrying playback for $mediaId after 416 error (${if (fromStart) "from the start" else "where it was"})")
         }
@@ -3508,6 +3549,7 @@ class MusicService :
         }
 
         incrementRetryCount(mediaId)
+        val shouldResume = player.playWhenReady
 
         retryJob?.cancel()
         retryJob = scope.launch {
@@ -3519,8 +3561,13 @@ class MusicService :
 
             val currentPosition = player.currentPosition
             val currentIndex = player.currentMediaItemIndex
-            player.seekTo(currentIndex, currentPosition)
+            if (currentIndex != C.INDEX_UNSET) {
+                player.seekTo(currentIndex, currentPosition)
+            }
             player.prepare()
+            if (shouldResume && castConnectionHandler?.isCasting?.value != true) {
+                player.playWhenReady = true
+            }
 
             Timber.tag(TAG).d("Retrying playback for $mediaId after page reload error")
         }
@@ -3533,6 +3580,7 @@ class MusicService :
         }
 
         incrementRetryCount(mediaId)
+        val shouldResume = player.playWhenReady
 
         songUrlCache.remove(mediaId)
         Timber.tag(TAG).d("Cleared cached URL for $mediaId")
@@ -3547,10 +3595,14 @@ class MusicService :
         retryJob = scope.launch {
             delay(RETRY_DELAY_MS)
 
-            val currentPosition = player.currentPosition
             val currentIndex = player.currentMediaItemIndex
-            player.seekTo(currentIndex, currentPosition)
+            if (currentIndex != C.INDEX_UNSET) {
+                player.seekTo(currentIndex, 0L)
+            }
             player.prepare()
+            if (shouldResume && castConnectionHandler?.isCasting?.value != true) {
+                player.playWhenReady = true
+            }
 
             Timber.tag(TAG).d("Retrying playback for $mediaId after 403 error")
         }
@@ -3563,16 +3615,21 @@ class MusicService :
         }
 
         incrementRetryCount(mediaId)
+        val shouldResume = player.playWhenReady
 
         retryJob?.cancel()
         retryJob = scope.launch {
             performAggressiveCacheClear(mediaId)
             delay(RETRY_DELAY_MS)
 
-            val currentPosition = player.currentPosition
             val currentIndex = player.currentMediaItemIndex
-            player.seekTo(currentIndex, currentPosition)
+            if (currentIndex != C.INDEX_UNSET) {
+                player.seekTo(currentIndex, 0L)
+            }
             player.prepare()
+            if (shouldResume && castConnectionHandler?.isCasting?.value != true) {
+                player.playWhenReady = true
+            }
 
             Timber.tag(TAG).d("Retrying playback for $mediaId after generic IO error")
         }
@@ -3611,12 +3668,17 @@ class MusicService :
                 CacheDataSource
                     .Factory()
                     .setCache(playerCache)
+                    .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
                     .setUpstreamDataSourceFactory(
                         DefaultDataSource.Factory(
                             this,
                             OkHttpDataSource.Factory(
                                 OkHttpClient
                                     .Builder()
+                                    .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                                    .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                                    .followRedirects(true)
+                                    .followSslRedirects(true)
                                     .dns(object : Dns {
                                         override fun lookup(hostname: String): List<InetAddress> {
                                             val addresses = Dns.SYSTEM.lookup(hostname)
@@ -4015,6 +4077,9 @@ class MusicService :
      */
     private fun forceFallBack(mediaId: String, includeYouTube: Boolean = false, announce: Boolean = true): Boolean {
         val failed = resolvedSourceIds[mediaId] ?: return false
+        // Only perform SourceModule-level fallback for registered module IDs; authorized catalog
+        // streams cycle through alternate verified providers via audioSourceResolver.invalidateStream().
+        if (failed !in sourceModules.order.value) return false
         if (failed == com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
             (!includeYouTube || !dataStore.get(ForcePlaybackKey, true))
         ) {
@@ -4024,11 +4089,18 @@ class MusicService :
         val skip = failedSources.getOrPut(mediaId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
         if (!skip.add(failed)) return false
         failedSourcesAt.putIfAbsent(mediaId, System.currentTimeMillis())
-        val next = sourceModules.order.value.firstOrNull { it !in skip && sourceModules.isUsable(it) } ?: return false
+        val next = sourceModules.order.value.firstOrNull {
+            it != com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
+                it !in skip &&
+                sourceModules.isUsable(it)
+        } ?: return false
         Timber.tag(TAG).i("Force playback: $mediaId failed from $failed, trying $next")
         android.util.Log.i("SourceModules", "Force playback: ${sourceModules.nameOf(failed)} failed on $mediaId, trying ${sourceModules.nameOf(next)}")
         resolvedStreamSources.remove(mediaId)
         songUrlCache.remove(mediaId)
+        val failedUri = playingStreams.remove(mediaId)?.streamUrl
+        audioSourceResolver.invalidateStream(mediaId, failedUri)
+        dropModuleCache(mediaId)
         val index = player.currentMediaItemIndex
         val position = player.currentPosition
         val wasPlaying = player.playWhenReady
@@ -4948,7 +5020,8 @@ class MusicService :
                             mediaId,
                         ),
                     )
-                    val cacheKey = if (isLocal) null else "${ModuleCacheKeyPrefix}authorized|$mediaId"
+                    val uriTag = resolved.uri.hashCode().toUInt().toString(16)
+                    val cacheKey = if (isLocal) null else "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
                     if (cacheKey != null) {
                         moduleStreamHeaders[cacheKey] = mapOf(
                             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
