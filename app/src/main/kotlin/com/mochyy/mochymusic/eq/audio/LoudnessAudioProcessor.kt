@@ -57,8 +57,13 @@ class LoudnessAudioProcessor(private val service: AudioFxService) : AudioProcess
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
         if (channels == 0) {
-            inputBuffer.position(inputBuffer.limit())
-            return
+            if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
+                sampleRate = pendingFormat.sampleRate
+                channels = pendingFormat.channelCount
+            } else {
+                inputBuffer.position(inputBuffer.limit())
+                return
+            }
         }
         val params = service.loudness
         val target = if (params.enabled) 1f else 0f

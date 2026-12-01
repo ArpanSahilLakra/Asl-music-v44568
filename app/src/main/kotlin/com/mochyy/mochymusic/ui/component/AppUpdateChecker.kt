@@ -1,7 +1,9 @@
 package com.mochyy.mochymusic.ui.component
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,12 +68,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.core.updater.installApk
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import timber.log.Timber
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class RemoteAppVersionInfo(
     val versionCode: Int,
@@ -83,17 +91,69 @@ data class RemoteAppVersionInfo(
 sealed interface UpdateUiState {
     data object Idle : UpdateUiState
     data class Available(val info: RemoteAppVersionInfo) : UpdateUiState
-    data class Downloading(val progress: Float) : UpdateUiState
+    data class Downloading(
+        val progress: Float,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+    ) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
+}
+
+class AppUpdater(private val context: Context) {
+    suspend fun downloadAndInstall(
+        apkUrl: String,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val apkFile = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                "update.apk",
+            )
+            if (apkFile.exists()) apkFile.delete()
+
+            val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connect()
+            }
+
+            val totalBytes = connection.contentLengthLong
+            connection.inputStream.use { input ->
+                FileOutputStream(apkFile).use { output ->
+                    val buffer = ByteArray(8 * 1024)
+                    var downloaded = 0L
+                    var bytesRead: Int
+                    var lastUpdate = 0L
+
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        output.write(buffer, 0, bytesRead)
+                        downloaded += bytesRead
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastUpdate >= 100 || downloaded == totalBytes) {
+                            lastUpdate = now
+                            val progress = if (totalBytes > 0) {
+                                (downloaded.toFloat() / totalBytes).coerceIn(0f, 1f)
+                            } else 0f
+
+                            withContext(Dispatchers.Main) {
+                                onProgress(progress, downloaded, totalBytes)
+                            }
+                        }
+                    }
+                }
+            }
+
+            withContext(Dispatchers.Main) { installApk(context, apkFile) }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }
 
 /**
  * Checks [jsonUrl] on launch and shows [CustomUpdateDialog] whenever
  * the remote `versionCode` is greater than [currentVersionCode].
- *
- * Tapping "Update Now" opens the verified HTTPS [RemoteAppVersionInfo.apkUrl]
- * via [Intent.ACTION_VIEW] so updates stay compliant without requiring
- * restricted install permissions.
  */
 @Composable
 fun AppUpdateChecker(
@@ -102,7 +162,8 @@ fun AppUpdateChecker(
     forceUpdate: Boolean = false,
 ) {
     val context = LocalContext.current
-    val fallbackOpenError = stringResource(R.string.update_open_url_error)
+    val scope = rememberCoroutineScope()
+    val updater = remember(context) { AppUpdater(context) }
     var uiState by remember(jsonUrl, currentVersionCode) {
         mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
     }
@@ -124,24 +185,16 @@ fun AppUpdateChecker(
         forceUpdate = effectiveForceUpdate,
         onUpdateClick = {
             val info = (uiState as? UpdateUiState.Available)?.info ?: return@CustomUpdateDialog
-            val uri = runCatching { Uri.parse(info.apkUrl) }.getOrNull()
-            if (uri == null || !uri.scheme.equals("https", ignoreCase = true)) {
-                uiState = UpdateUiState.Error(fallbackOpenError)
-                return@CustomUpdateDialog
-            }
-            val launched = runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            scope.launch {
+                uiState = UpdateUiState.Downloading(0f)
+                val result = updater.downloadAndInstall(info.apkUrl) { progress, downloaded, total ->
+                    uiState = UpdateUiState.Downloading(progress, downloaded, total)
                 }
-                context.startActivity(intent)
-            }.onFailure { err ->
-                Timber.w(err, "Failed to open update download URL")
-            }.isSuccess
-
-            if (!launched) {
-                uiState = UpdateUiState.Error(fallbackOpenError)
-            } else if (!effectiveForceUpdate) {
-                uiState = UpdateUiState.Idle
+                uiState = if (result.isSuccess) {
+                    UpdateUiState.Idle
+                } else {
+                    UpdateUiState.Error(result.exceptionOrNull()?.message ?: "Download failed")
+                }
             }
         },
         onDismiss = { uiState = UpdateUiState.Idle },
@@ -373,20 +426,24 @@ fun CustomUpdateDialog(
 
                             is UpdateUiState.Downloading -> {
                                 val animatedProgress by animateFloatAsState(
-                                    targetValue = targetState.progress.coerceIn(0f, 1f),
-                                    animationSpec = tween(
-                                        durationMillis = 300,
-                                        easing = FastOutSlowInEasing,
-                                    ),
-                                    label = "smooth_update_progress",
+                                    targetValue = targetState.progress,
+                                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                                    label = "smoothProgress",
                                 )
 
+                                val downloadedMb = targetState.downloadedBytes / (1024f * 1024f)
+                                val totalMb = targetState.totalBytes / (1024f * 1024f)
+                                val sizeText = if (targetState.totalBytes > 0) {
+                                    String.format(Locale.US, "%.1f / %.1f MB", downloadedMb, totalMb)
+                                } else {
+                                    String.format(Locale.US, "%.1f MB", downloadedMb)
+                                }
+
                                 Text(
-                                    text = stringResource(R.string.update_downloading_title),
+                                    text = "Downloading Update...",
                                     color = colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
                                 )
 
                                 Spacer(modifier = Modifier.height(16.dp))
@@ -407,18 +464,17 @@ fun CustomUpdateDialog(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.update_downloading_wait),
+                                        text = sizeText,
                                         color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 13.sp,
                                     )
                                     Text(
                                         text = "${(animatedProgress * 100).toInt()}%",
                                         color = colorScheme.onSurface,
-                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
                                     )
                                 }
                             }

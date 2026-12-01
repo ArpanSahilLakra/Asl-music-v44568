@@ -229,6 +229,7 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
         outputBuffer = EmptyBuffer
         inputEnded = false
         clockValid = false
+        silenced = false
         dsp.clearState()
         // a discontinuity (a seek) after the transition has been heard ends it for this side: the
         // track carries on untouched rather than replaying the transition from wherever it landed

@@ -71,8 +71,14 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             return
         }
         if (channels == 0) {
-            inputBuffer.position(inputBuffer.limit())
-            return
+            if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
+                sampleRate = pendingFormat.sampleRate
+                channels = pendingFormat.channelCount
+                limiter.configure(sampleRate, channels)
+            } else {
+                inputBuffer.position(inputBuffer.limit())
+                return
+            }
         }
         syncDesign()
         // with no eq to apply the chain is only the limiter's delay, so the pcm is copied through it as it is

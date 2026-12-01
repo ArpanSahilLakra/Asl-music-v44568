@@ -84,8 +84,14 @@ class SpatialAudioProcessor(private val service: AudioFxService) : AudioProcesso
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
         if (inChannels == 0) {
-            inputBuffer.position(inputBuffer.limit())
-            return
+            if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
+                sampleRate = pendingFormat.sampleRate
+                inChannels = pendingFormat.channelCount
+                surround = pendingSurround
+            } else {
+                inputBuffer.position(inputBuffer.limit())
+                return
+            }
         }
         val frames = bytes / (2 * inChannels)
         val params = service.spatial
