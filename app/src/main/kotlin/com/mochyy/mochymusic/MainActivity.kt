@@ -1349,6 +1349,14 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    if (launchIntro.done) {
+                        com.mochyy.mochymusic.ui.component.AppUpdateChecker(
+                            jsonUrl = "https://raw.githubusercontent.com/ArpanSahilLakra/Asl-music-v44568/main/version.json",
+                            currentVersionCode = BuildConfig.VERSION_CODE,
+                            forceUpdate = false,
+                        )
+                    }
+
                 }
             }
         }

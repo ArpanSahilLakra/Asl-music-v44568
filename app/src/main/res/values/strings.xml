@@ -421,4 +421,17 @@
     <string name="modules_intro">Extend ASL Beats with external audio source modules</string>
     <string name="admob_banner_unit_id" translatable="false">ca-app-pub-6475377912434385/5895718607</string>
     <string name="ad_banner_content_description">Sponsored banner advertisement</string>
+    <string name="update_available_title">Update Available (%1$s)</string>
+    <string name="update_available_heading">Update Available</string>
+    <string name="update_version_badge">NEW VERSION v%1$s</string>
+    <string name="update_default_notes">A new version of ASL Beats is ready with improvements and bug fixes.</string>
+    <string name="update_now">Update Now</string>
+    <string name="update_later">Later</string>
+    <string name="update_icon_desc">App update available</string>
+    <string name="update_app_icon_desc">ASL Beats app icon</string>
+    <string name="update_downloading_title">Downloading Update…</string>
+    <string name="update_downloading_wait">Please wait…</string>
+    <string name="update_failed_title">Update Failed</string>
+    <string name="update_open_url_error">Unable to open the download link. Please try again later.</string>
+    <string name="update_ok">OK</string>
 </resources>

@@ -66,6 +66,7 @@ class CrossmixClockSink(
     override fun configure(inputFormat: androidx.media3.common.Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         spectrum?.configure(inputFormat)
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
+        applyVolume()
     }
 
     override fun flush() {

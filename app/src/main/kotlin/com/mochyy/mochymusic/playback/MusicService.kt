@@ -554,6 +554,8 @@ class MusicService :
     private var fadingPlayer: ExoPlayer? = null
     private var isCrossfading = false
     private var crossfadeJob: Job? = null
+    private var crossfadePrepareJob: Job? = null
+    private var promotingCrossfade = false
 
     // "blend skips": skips and backs cross over on two players, the neighbours' first seconds fetched ahead
     @Volatile private var skipBlend = false
@@ -567,6 +569,7 @@ class MusicService :
     // one shared enhancer used to be handed the next song's gain mid-fade
     private var fadingLoudnessEnhancer: LoudnessEnhancer? = null
     private var loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
+    private var loudnessEnhancerJob: Job? = null
     // set while Crossmix replays the song-change hooks for the song it just handed over to
     private var promotingCrossmix = false
     private val crossmixAnalysisRepository by lazy {
@@ -679,6 +682,7 @@ class MusicService :
     private val instantSilenceSkipEnabled = MutableStateFlow(false)
 
     private var isAudioEffectSessionOpened = false
+    private var openedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private lateinit var hapticAudioProcessor: HapticAudioProcessor
 
@@ -982,8 +986,8 @@ class MusicService :
         combine(playerVolume, isMuted) { volume, muted ->
             if (muted) 0f else volume
         }.collectLatest(scope) {
-            // a running pause or skip fade sets the volume itself each frame, scaled by this
-            if (!transport.isFading && !isAlarmFading) player.volume = it
+            // a running pause, skip, alarm or crossfade sets the volume itself each frame, scaled by this
+            if (!transport.isFading && !isAlarmFading && !isCrossfading) player.volume = it
             if (crossmixDirector.isTransitioning) fadingPlayer?.volume = it
         }
 
@@ -1412,8 +1416,9 @@ class MusicService :
         player.apply {
                 runBlocking {
                     val offload = dataStore.get(AudioOffload, false)
-                    val crossfade = dataStore.get(CrossfadeEnabledKey, false)
-                    setOffloadEnabled(if (crossfade) false else offload)
+                    val crossfade = dataStore.get(CrossfadeEnabledKey, true)
+                    val shapesSound = audioLab.shapesSound.first()
+                    setOffloadEnabled(if (crossfade || shapesSound) false else offload)
                     skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
                 }
                 addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
@@ -1940,6 +1945,7 @@ class MusicService :
             return
         }
 
+        abortCrossfade(restoreVolume = true)
         currentQueue = queue
         queueTitle = null
         resetQueueRunway()
@@ -2707,11 +2713,14 @@ class MusicService :
             } catch (e: Exception) {
                 reportException(e)
                 loudnessEnhancer = null
+                loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
                 return
             }
         }
 
-        scope.launch {
+        val targetSessionId = audioSessionId
+        loudnessEnhancerJob?.cancel()
+        loudnessEnhancerJob = scope.launch {
             try {
                 val currentMediaId = withContext(Dispatchers.Main) {
                     player.currentMediaItem?.mediaId
@@ -2736,6 +2745,7 @@ class MusicService :
                     val loudness = format?.loudnessDb ?: format?.perceptualLoudnessDb
 
                     withContext(Dispatchers.Main) {
+                        if (player.audioSessionId != targetSessionId || loudnessEnhancerSessionId != targetSessionId) return@withContext
                         if (loudness != null) {
                             val loudnessDb = loudness.toFloat()
                             val targetGain = (-loudnessDb * 100).toInt()
@@ -2759,10 +2769,13 @@ class MusicService :
                     }
                 } else {
                     withContext(Dispatchers.Main) {
+                        if (player.audioSessionId != targetSessionId || loudnessEnhancerSessionId != targetSessionId) return@withContext
                         loudnessEnhancer?.enabled = false
                         Timber.tag(TAG).d("setupLoudnessEnhancer: normalization disabled or mediaId unavailable")
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 reportException(e)
                 releaseLoudnessEnhancer()
@@ -2771,6 +2784,8 @@ class MusicService :
     }
 
     private fun releaseLoudnessEnhancer() {
+        loudnessEnhancerJob?.cancel()
+        loudnessEnhancerJob = null
         try {
             loudnessEnhancer?.release()
             Timber.tag(TAG).d("LoudnessEnhancer released")
@@ -2779,16 +2794,33 @@ class MusicService :
             Timber.tag(TAG).e(e, "Error releasing LoudnessEnhancer: ${e.message}")
         } finally {
             loudnessEnhancer = null
+            loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
         }
     }
 
     private fun openAudioEffectSession() {
-        if (isAudioEffectSessionOpened) return
+        val sessionId = player.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        if (isAudioEffectSessionOpened && openedAudioSessionId == sessionId) {
+            if (loudnessEnhancer == null || loudnessEnhancerSessionId != sessionId) {
+                setupLoudnessEnhancer()
+            }
+            return
+        }
+        if (isAudioEffectSessionOpened && openedAudioSessionId != C.AUDIO_SESSION_ID_UNSET && openedAudioSessionId > 0) {
+            sendBroadcast(
+                Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, openedAudioSessionId)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                },
+            )
+        }
         isAudioEffectSessionOpened = true
+        openedAudioSessionId = sessionId
         setupLoudnessEnhancer()
         sendBroadcast(
             Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
                 putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
             },
@@ -2797,14 +2829,24 @@ class MusicService :
 
     private fun closeAudioEffectSession() {
         if (!isAudioEffectSessionOpened) return
+        val sessionIdToClose = openedAudioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 } ?: player.audioSessionId
         isAudioEffectSessionOpened = false
+        openedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
         releaseLoudnessEnhancer()
-        sendBroadcast(
-            Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
-                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-            },
-        )
+        if (sessionIdToClose != C.AUDIO_SESSION_ID_UNSET && sessionIdToClose > 0) {
+            sendBroadcast(
+                Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionIdToClose)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                },
+            )
+        }
+    }
+
+    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0 && player.playWhenReady) {
+            openAudioEffectSession()
+        }
     }
 
     private var previousMediaItemIndex = C.INDEX_UNSET
@@ -2814,13 +2856,22 @@ class MusicService :
         reason: Int,
     ) {
         clearStreamFailure()
-        if (!promotingCrossmix) crossmixDirector.onItemChanged()
+        if (!promotingCrossmix && !promotingCrossfade) crossmixDirector.onItemChanged()
 
-        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-            // round again: a mute or a low volume left by a mix or a fade went round with it and the loop played silent until a seek
+        val isNaturalAutoAdvance =
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !promotingCrossmix && !promotingCrossfade && !isCrossfading
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT || isNaturalAutoAdvance) {
+            // Ensure no leftover crossmix mute/filter, transport fade, or dropped volume/session silences an auto-advanced or looped song
             playerCrossmixProcessors[player]?.clear()
             transport.cancel()
-            player.volume = targetVolume()
+            if (!isAlarmFading) {
+                player.volume = targetVolume()
+            }
+            if (player.playWhenReady && (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)) {
+                if (requestAudioFocus()) {
+                    openAudioEffectSession()
+                }
+            }
         }
         // the songs either side of the new one get their first seconds fetched, for a blended skip
         prefetchNeighbours()
@@ -3264,6 +3315,10 @@ class MusicService :
 
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
+
+        if (isCrossfading || fadingPlayer != null || secondaryPlayer != null) {
+            abortCrossfade(restoreVolume = true)
+        }
 
         if (!playerInitialized.value) {
             Timber.tag(TAG).e(error, "Player error occurred but player not initialized")
@@ -4376,6 +4431,7 @@ class MusicService :
         playReporter.onSongStop()
         connectivityObserver.unregister()
         abandonAudioFocus()
+        abortCrossfade(restoreVolume = false)
         releaseLoudnessEnhancer()
         crossmixDirector.release()
         fadingLoudnessEnhancer?.runCatching { release() }
@@ -4646,14 +4702,17 @@ class MusicService :
         if (player.repeatMode == REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
 
         val duration = player.duration
-        val triggerTime = duration - crossfadeDuration.toLong()
-        val delayMs = triggerTime - player.currentPosition
-        if (delayMs <= 0) return
+        val fadeDurationMs = crossfadeDuration.toLong()
+        // Pre-prepare the next track slightly ahead of the crossfade point so stream resolution finishes before the swap
+        val prepareLeadMs = if (duration > fadeDurationMs + 4_000L) 2_500L else 0L
+        val triggerTime = duration - fadeDurationMs - prepareLeadMs
+        val delayMs = (triggerTime - player.currentPosition).coerceAtLeast(0L)
+        if (duration - player.currentPosition <= 500L) return
 
         val targetMediaId = player.currentMediaItem?.mediaId
 
         crossfadeTriggerJob = scope.launch {
-            delay(delayMs)
+            if (delayMs > 0L) delay(delayMs)
             if (isActive && player.isPlaying && player.currentMediaItem?.mediaId == targetMediaId && !sleepTimer.pauseWhenSongEnd) {
                 startCrossfade()
             }
@@ -4670,10 +4729,10 @@ class MusicService :
 
     /** the plain fixed-length crossfade (Auto and Manual): two equal-power volume ramps */
     private fun startCrossfade() {
-        if (isCrossfading || crossmixDirector.isTransitioning) return
+        if (isCrossfading || crossmixDirector.isTransitioning || crossfadePrepareJob?.isActive == true) return
         val targetIndex = player.nextMediaItemIndex
         if (targetIndex == C.INDEX_UNSET) return
-        crossfadeTo(targetIndex, crossfadeDuration.toLong())
+        crossfadeTo(targetIndex, crossfadeDuration.toLong(), waitUntilReady = true)
     }
 
     // "blend skips": the song asked for starts on a second player and the two cross over, a crossfade on the press
@@ -4689,7 +4748,7 @@ class MusicService :
         }
         if (target == C.INDEX_UNSET) return false
         crossfadeTriggerJob?.cancel()
-        crossfadeTo(target, SkipBlendMs)
+        crossfadeTo(target, SkipBlendMs, waitUntilReady = false)
         return true
     }
 
@@ -4760,27 +4819,113 @@ class MusicService :
         }
     }
 
+    private fun discardSecondaryPlayer() {
+        val sec = secondaryPlayer ?: return
+        secondaryPlayer = null
+        runCatching {
+            sec.removeListener(secondaryPlayerListener)
+            sec.stop()
+            sec.clearMediaItems()
+            sec.release()
+        }
+        playerCrossmixProcessors.remove(sec)
+        playerSilenceProcessors.remove(sec)
+        playerReplayGain.remove(sec)
+        unregisterEqualizer(sec)
+    }
+
+    private fun abortCrossfade(restoreVolume: Boolean = true) {
+        crossfadeTriggerJob?.cancel()
+        crossfadeTriggerJob = null
+        crossfadePrepareJob?.cancel()
+        crossfadePrepareJob = null
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        discardSecondaryPlayer()
+        if (fadingPlayer != null || isCrossfading) {
+            cleanupCrossfade()
+        }
+        if (restoreVolume && ::player.isInitialized && !isAlarmFading) {
+            player.volume = targetVolume()
+        }
+    }
+
     // starts targetIndex on a second player and crosses the two over in durationMs; the end-of-song crossfade and blended skips both come through here
-    private fun crossfadeTo(targetIndex: Int, durationMs: Long) {
+    private fun crossfadeTo(targetIndex: Int, durationMs: Long, waitUntilReady: Boolean = false) {
+        crossfadePrepareJob?.cancel()
+        crossfadePrepareJob = null
+        if (crossfadeJob?.isActive == true) {
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+        }
+        if (fadingPlayer != null || isCrossfading) {
+            cleanupCrossfade()
+        }
+        discardSecondaryPlayer()
+
+        val sourcePlayer = player
+        val sourceMediaId = sourcePlayer.currentMediaItem?.mediaId
         val savedRepeatMode = runBlocking { dataStore.get(RepeatModeKey, REPEAT_MODE_OFF) }
         val savedShuffleEnabled = runBlocking { dataStore.get(ShuffleModeKey, false) }
 
-        secondaryPlayer = createExoPlayer()
-        val secPlayer = secondaryPlayer!!
+        val secPlayer = createExoPlayer(publish = false)
+        secondaryPlayer = secPlayer
         secPlayer.addListener(secondaryPlayerListener)
 
-        val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+        val items = (0 until sourcePlayer.mediaItemCount).map { sourcePlayer.getMediaItemAt(it) }
         secPlayer.setMediaItems(items)
-        copyPlayOrder(from = player, to = secPlayer)
-        secPlayer.playbackParameters = player.playbackParameters
+        copyPlayOrder(from = sourcePlayer, to = secPlayer)
+        secPlayer.playbackParameters = sourcePlayer.playbackParameters
         secPlayer.seekTo(targetIndex, 0L)
         secPlayer.volume = 0f
         secPlayer.repeatMode = savedRepeatMode
         secPlayer.shuffleModeEnabled = savedShuffleEnabled
+        secPlayer.playWhenReady = !waitUntilReady
         secPlayer.prepare()
-        secPlayer.playWhenReady = true
 
-        performCrossfadeSwap(durationMs)
+        if (!waitUntilReady) {
+            performCrossfadeSwap(durationMs)
+            return
+        }
+
+        // Wait for the incoming stream to actually finish resolving/buffering before swapping players;
+        // if it isn't ready before the current track finishes, discard it and let the single player
+        // transition naturally at full volume instead of swapping to a muted buffering player.
+        crossfadePrepareJob = scope.launch {
+            try {
+                while (isActive) {
+                    if (secondaryPlayer !== secPlayer || player !== sourcePlayer ||
+                        sourcePlayer.currentMediaItem?.mediaId != sourceMediaId ||
+                        !sourcePlayer.playWhenReady ||
+                        sourcePlayer.playbackState == Player.STATE_ENDED ||
+                        sourcePlayer.playbackState == Player.STATE_IDLE ||
+                        sleepTimer.pauseWhenSongEnd
+                    ) {
+                        discardSecondaryPlayer()
+                        return@launch
+                    }
+                    val remainingMs = if (sourcePlayer.duration > 0) sourcePlayer.duration - sourcePlayer.currentPosition else 0L
+                    if (remainingMs <= 400L) {
+                        discardSecondaryPlayer()
+                        return@launch
+                    }
+                    if (secPlayer.playbackState == Player.STATE_READY) {
+                        if (remainingMs <= durationMs) {
+                            secPlayer.playWhenReady = true
+                            val effectiveDurationMs = minOf(durationMs, remainingMs).coerceAtLeast(300L)
+                            performCrossfadeSwap(effectiveDurationMs)
+                            return@launch
+                        }
+                    }
+                    delay(25L)
+                }
+            } finally {
+                if (secondaryPlayer === secPlayer && !isCrossfading) {
+                    discardSecondaryPlayer()
+                }
+                crossfadePrepareJob = null
+            }
+        }
     }
 
     /**
@@ -4803,13 +4948,12 @@ class MusicService :
     }
 
     private fun performCrossfadeSwap(durationMs: Long) {
-        isCrossfading = true
         val nextPlayer = secondaryPlayer ?: return
         val currentPlayer = player
 
+        isCrossfading = true
         fadingPlayer = currentPlayer
         player = nextPlayer
-        _playerFlow.value = player
         secondaryPlayer = null
 
         fadingPlayer?.removeListener(this)
@@ -4841,54 +4985,105 @@ class MusicService :
         nextPlayer.addListener(this)
         nextPlayer.addListener(sleepTimer)
 
-        sleepTimer.player = player
+        sleepTimer.player = nextPlayer
+        _playerFlow.value = nextPlayer
 
         try {
-            (mediaSession as MediaSession).player = TransportFadingPlayer(player, transport, audioPass)
+            (mediaSession as MediaSession).player = TransportFadingPlayer(nextPlayer, transport, audioPass)
         } catch (e: Exception) {
             timber.log.Timber.e(e, "Failed to swap player in MediaSession")
         }
 
-        crossfadeJob = scope.launch {
-            val startVolume = runCatching { fadingPlayer?.volume ?: 1f }.getOrDefault(1f)
-            // the old song carries on as it was until the new one is really heard, so a slow start never leaves a gap
-            while (isActive && !player.isPlaying) delay(CrossfadeFrameMs)
-            // stepped every frame by the time actually played: twenty fixed steps were heard as the volume jumping
-            var heardMs = 0L
-            var last = android.os.SystemClock.elapsedRealtime()
-            while (isActive && heardMs < durationMs) {
-                delay(CrossfadeFrameMs)
-                val now = android.os.SystemClock.elapsedRealtime()
-                // a pause mid-crossfade holds both songs where they are
-                if (player.isPlaying) heardMs += now - last
-                last = now
-                val progress = (heardMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                try {
-                    // the new song fades up to the volume it should be at now: started from the old
-                    // one's, a fade begun while muted or ducked ended at 0 or a fifth, and stayed
-                    player.volume = targetVolume() * kotlin.math.sin(progress * Math.PI / 2.0).toFloat()
-                    fadingPlayer?.volume = startVolume * kotlin.math.cos(progress * Math.PI / 2.0).toFloat()
-                } catch (e: Exception) {
-                    break
-                }
-            }
+        // Bind audio focus, audio effect session, loudness enhancer, and song-change bookkeeping to the new player
+        if (nextPlayer.playWhenReady && requestAudioFocus()) {
+            openAudioEffectSession()
+        }
+        currentMediaMetadata.value = nextPlayer.currentMetadata
+        promotingCrossfade = true
+        try {
+            onMediaItemTransition(nextPlayer.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        } finally {
+            promotingCrossfade = false
+        }
 
+        crossfadeJob?.cancel()
+        crossfadeJob = scope.launch {
             try {
-                fadingPlayer?.volume = 0f
-                player.volume = targetVolume()
+                val startVolume = runCatching { fadingPlayer?.volume ?: 1f }.getOrDefault(1f)
+                // Wait briefly for nextPlayer to start playing; abort wait if it fails/stops or if fadingPlayer already finished
+                var waitMs = 0L
+                while (isActive && player === nextPlayer && !nextPlayer.isPlaying) {
+                    if (!nextPlayer.playWhenReady ||
+                        nextPlayer.playbackState == Player.STATE_IDLE ||
+                        nextPlayer.playbackState == Player.STATE_ENDED
+                    ) {
+                        break
+                    }
+                    val out = fadingPlayer
+                    val outEnded = out == null ||
+                        out.playbackState == Player.STATE_ENDED ||
+                        out.playbackState == Player.STATE_IDLE ||
+                        (out.duration > 0 && out.currentPosition >= out.duration - 200)
+                    if (outEnded && waitMs >= 500L) break
+                    delay(CrossfadeFrameMs)
+                    waitMs += CrossfadeFrameMs
+                }
+
+                // stepped every frame by the time actually played: twenty fixed steps were heard as the volume jumping
+                var heardMs = 0L
+                var last = android.os.SystemClock.elapsedRealtime()
+                while (isActive && player === nextPlayer && heardMs < durationMs) {
+                    val out = fadingPlayer
+                    val outFinished = out == null ||
+                        out.playbackState == Player.STATE_ENDED ||
+                        out.playbackState == Player.STATE_IDLE
+                    if (outFinished && nextPlayer.isPlaying) {
+                        // Outgoing track already ended; bring the new song up to full volume immediately
+                        break
+                    }
+                    delay(CrossfadeFrameMs)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    // a pause mid-crossfade holds both songs where they are
+                    if (nextPlayer.isPlaying) heardMs += now - last
+                    last = now
+                    val progress = (heardMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                    try {
+                        // the new song fades up to the volume it should be at now: started from the old
+                        // one's, a fade begun while muted or ducked ended at 0 or a fifth, and stayed
+                        nextPlayer.volume = targetVolume() * kotlin.math.sin(progress * Math.PI / 2.0).toFloat()
+                        fadingPlayer?.volume = startVolume * kotlin.math.cos(progress * Math.PI / 2.0).toFloat()
+                    } catch (e: Exception) {
+                        break
+                    }
+                }
+            } finally {
+                runCatching { fadingPlayer?.volume = 0f }
                 cleanupCrossfade()
-            } catch (e: Exception) { }
+                if (player === nextPlayer) {
+                    runCatching {
+                        nextPlayer.volume = targetVolume()
+                        if (nextPlayer.playWhenReady && requestAudioFocus()) {
+                            openAudioEffectSession()
+                        }
+                    }
+                }
+                crossfadeJob = null
+            }
         }
     }
 
     private fun cleanupCrossfade() {
-        fadingPlayer?.stop()
-        fadingPlayer?.clearMediaItems()
-        fadingPlayer?.release()
-        fadingPlayer?.let(playerCrossmixProcessors::remove)
-        fadingPlayer?.let(playerSilenceProcessors::remove)
-        fadingPlayer?.let(::unregisterEqualizer)
+        val old = fadingPlayer
         fadingPlayer = null
+        runCatching {
+            old?.stop()
+            old?.clearMediaItems()
+            old?.release()
+        }
+        old?.let(playerCrossmixProcessors::remove)
+        old?.let(playerSilenceProcessors::remove)
+        old?.let(playerReplayGain::remove)
+        old?.let(::unregisterEqualizer)
         fadingLoudnessEnhancer?.runCatching { release() }
         fadingLoudnessEnhancer = null
         isCrossfading = false
@@ -5388,6 +5583,9 @@ class MusicService :
 
             // the hooks a song change runs (loudness, scrobbling, queue top-up, saving the queue)
             // for the song now playing, which this player reached by a seek before it was ours
+            if (requestAudioFocus()) {
+                openAudioEffectSession()
+            }
             currentMediaMetadata.value = incoming.currentMetadata
             promotingCrossmix = true
             try {
