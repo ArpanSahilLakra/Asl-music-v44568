@@ -18,6 +18,8 @@ android {
         versionCode = 74
         versionName = "1.0.0"
 
+        manifestPlaceholders["discordRedirectScheme"] = "aslbeats"
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
