@@ -50,12 +50,15 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '^{'; then
+            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '^{' ; then
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             else
               printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\r\n' | base64 -d > app/google-services.json
             fi
           fi
+
+      - name: Create local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Build Signed Release APK
         env:
@@ -84,11 +87,12 @@ jobs:
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}         
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Auto-update version.json
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          VERSION_CODE=$(grep -oP 'versionCode\s*=?\s*\K[0-9]+' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n 1)
           VERSION_NAME="${GITHUB_REF_NAME#v}"
           APK_URL="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/app-release.apk"
 
