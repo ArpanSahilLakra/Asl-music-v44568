@@ -105,4 +105,9 @@ extensions.configure<ApplicationExtension> {
     sourceSets {
         getByName("test").assets.directories.add("$projectDir/schemas")
     }
+
+dependencies {
+    implementation(libs.hilt)
+    ksp(libs.hilt.compiler)
+}
 }
