@@ -87,5 +87,6 @@ kotlin {
 dependencies {
     coreLibraryDesugaring(libs.desugaring)
     implementation(libs.hilt)
+    implementation(libs.androidx.core.splashscreen)
     ksp(libs.hilt.compiler)
 }
