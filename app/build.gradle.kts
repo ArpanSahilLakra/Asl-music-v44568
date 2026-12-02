@@ -88,5 +88,7 @@ dependencies {
     coreLibraryDesugaring(libs.desugaring)
     implementation(libs.hilt)
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.media3.database)
+    implementation(libs.media3.datasource)
     ksp(libs.hilt.compiler)
 }
