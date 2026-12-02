@@ -83,6 +83,7 @@ kotlin {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugaring)
     implementation(libs.hilt)
     ksp(libs.hilt.compiler)
 }
