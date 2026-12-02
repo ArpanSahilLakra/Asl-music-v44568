@@ -22,6 +22,9 @@ jobs:
         java-version: "17"
         cache: "gradle"
 
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+
     - name: Inspect repository structure
       run: |
         pwd
@@ -29,13 +32,21 @@ jobs:
         find . -maxdepth 4 -not -path '/*'
 
     - name: Make Gradle wrapper executable
-      run: chmod +x gradlew
+      run: |
+        if [ -f ./gradlew ]; then
+          chmod +x ./gradlew
+        fi
 
     - name: Create local.properties
       run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
     - name: Build Debug APK
-      run: ./gradlew assembleDebug
+      run: |
+        if [ -f ./gradlew ]; then
+          ./gradlew assembleDebug
+        else
+          gradle assembleDebug
+        fi
 
     - name: Upload APK artifact
       uses: actions/upload-artifact@v4
