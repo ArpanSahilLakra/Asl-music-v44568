@@ -7,21 +7,28 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import androidx.media3.common.util.NotificationUtil
-import androidx.media3.common.util.Util
-import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.offline.DownloadManager
-import androidx.media3.exoplayer.offline.DownloadNotificationHelper
-import androidx.media3.exoplayer.offline.DownloadService
-import androidx.media3.exoplayer.scheduler.PlatformScheduler
-import androidx.media3.exoplayer.scheduler.Scheduler
+import android.androidx.media3.common.util.NotificationUtil
+import android.androidx.media3.common.util.Util
+import android.androidx.media3.exoplayer.offline.Download
+import android.androidx.media3.exoplayer.offline.DownloadManager
+import android.androidx.media3.exoplayer.offline.DownloadNotificationHelper
+import android.androidx.media3.exoplayer.offline.DownloadService
+import android.androidx.media3.exoplayer.scheduler.PlatformScheduler
+import android.androidx.media3.exoplayer.scheduler.Scheduler
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.permissions.AppPermissionHelper
-import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import timber.log.Timber
-import javax.inject.Inject
 
-@AndroidEntryPoint
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface ExoDownloadServiceEntryPoint {
+    fun downloadUtil(): DownloadUtil
+}
+
 class ExoDownloadService : DownloadService(
     NOTIFICATION_ID,
     1000L,
@@ -29,8 +36,9 @@ class ExoDownloadService : DownloadService(
     R.string.downloading,
     0
 ) {
-    @Inject
-    lateinit var downloadUtil: DownloadUtil
+    private val downloadUtil by lazy {
+        EntryPointAccessors.fromApplication(applicationContext, ExoDownloadServiceEntryPoint::class.java).downloadUtil()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_ADD_DOWNLOAD) {
@@ -65,8 +73,8 @@ class ExoDownloadService : DownloadService(
         runCatching {
             val hasPending = downloadManager.currentDownloads.any {
                 it.state == Download.STATE_QUEUED ||
-                    it.state == Download.STATE_DOWNLOADING ||
-                    it.state == Download.STATE_RESTARTING
+                        it.state == Download.STATE_DOWNLOADING ||
+                        it.state == Download.STATE_RESTARTING
             }
             if (hasPending) {
                 DownloadResumeWorker.enqueue(applicationContext, delaySeconds = 30L)
@@ -90,7 +98,7 @@ class ExoDownloadService : DownloadService(
                 R.drawable.download,
                 null,
                 if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
-                else resources.getQuantityString(R.plurals.n_song, downloads.size, downloads.size),
+                else resources.getQuantityString(R.string.n_song, downloads.size, downloads.size),
                 downloads,
                 notMetRequirements
             )
@@ -109,33 +117,11 @@ class ExoDownloadService : DownloadService(
             ).build()
         ).build()
 
-    class TerminalStateNotificationHelper(
-        private val context: Context,
-        private val notificationHelper: DownloadNotificationHelper,
-        private var nextNotificationId: Int,
-    ) : DownloadManager.Listener {
-        override fun onDownloadChanged(
-            downloadManager: DownloadManager,
-            download: Download,
-            finalException: Exception?,
-        ) {
-            if (download.state == Download.STATE_FAILED) {
-                val notification = notificationHelper.buildDownloadFailedNotification(
-                    context,
-                    R.drawable.error,
-                    null,
-                    Util.fromUtf8Bytes(download.request.data)
-                )
-                NotificationUtil.setNotification(context, nextNotificationId++, notification)
-            }
-        }
-    }
-
     companion object {
-        private const val TAG = "ExoDownloadService"
-        const val CHANNEL_ID = "download"
-        const val NOTIFICATION_ID = 1
         const val JOB_ID = 1
-        const val REMOVE_ALL_PENDING_DOWNLOADS = "REMOVE_ALL_PENDING_DOWNLOADS"
+        const val NOTIFICATION_ID = 1
+        const val CHANNEL_ID = "download_channel"
+        const val ACTION_ADD_DOWNLOAD = "com.mochyy.mochymusic.action.ADD_DOWNLOAD"
+        const val REMOVE_ALL_PENDING_DOWNLOADS = "com.mochyy.mochymusic.action.REMOVE_ALL_PENDING_DOWNLOADS"
     }
 }
