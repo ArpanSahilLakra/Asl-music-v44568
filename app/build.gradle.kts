@@ -85,11 +85,90 @@ kotlin {
 }
 
 dependencies {
-    coreLibraryDesugaring(libs.desugaring)
-    implementation(libs.hilt)
-    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.guava)
+    implementation(libs.coroutines.guava)
+    implementation(libs.activity)
+    implementation(libs.hilt.navigation)
+    implementation(libs.datastore)
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.util)
+    implementation(libs.compose.animation)
+    implementation(libs.compose.reorderable)
+    implementation(libs.viewmodel)
+    implementation(libs.viewmodel.compose)
+    implementation(libs.lifecycle.process)
+    implementation(libs.material3)
+    implementation(libs.palette)
+    implementation(libs.materialKolor)
+    implementation(libs.appcompat)
+    implementation(libs.coil)
+    implementation(libs.coil.svg)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.shimmer)
+
+    implementation(libs.media3)
+    implementation(libs.media3.session)
+    implementation(libs.media3.hls)
+    implementation(libs.media3.dash)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.okhttp)
+    implementation(libs.media3.ffmpeg)
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
     implementation(libs.media3.database)
     implementation(libs.media3.datasource)
-    implementation(libs.media3.session)
+
+    implementation(libs.room.runtime)
+    implementation(libs.tinypinyin)
+    ksp(libs.room.compiler)
+    implementation(libs.room.ktx)
+
+    implementation(libs.hilt)
     ksp(libs.hilt.compiler)
+
+    implementation(libs.ktor.client.core)
+    implementation(libs.ktor.client.okhttp)
+    implementation(libs.ktor.client.cio)
+    implementation(libs.ktor.client.content.negotiation)
+    implementation(libs.ktor.client.encoding)
+    implementation(libs.ktor.serialization.json)
+    implementation(libs.okhttp.dnsoverhttps)
+    implementation(libs.json)
+
+    coreLibraryDesugaring(libs.desugaring)
+
+    implementation(libs.timber)
+    implementation(libs.lottie.compose)
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation(libs.work.runtime.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.webkit)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.appcheck.recaptcha)
+    implementation(libs.firebase.appcheck.debug)
+    implementation(libs.play.services.ads)
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.room.testing)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.runner)
+}
+
+val copyDebugApkToRoot by tasks.registering {
+    val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+    val destinationApk = rootProject.layout.projectDirectory.file("app-debug.apk")
+    inputs.file(sourceApk)
+    outputs.file(destinationApk)
+    doLast {
+        val src = sourceApk.get().asFile
+        if (src.exists()) {
+            src.copyTo(destinationApk.asFile, overwrite = true)
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy(copyDebugApkToRoot)
 }
