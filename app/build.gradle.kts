@@ -90,5 +90,6 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.media3.database)
     implementation(libs.media3.datasource)
+    implementation(libs.media3.session)
     ksp(libs.hilt.compiler)
 }
