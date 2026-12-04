@@ -24,6 +24,7 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        buildConfigField("boolean", "IS_NIGHTLY", "false")
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
