@@ -73,6 +73,12 @@ jobs:
             gradle assembleRelease
           fi
 
+      - name: Prepare Release APK for upload
+        run: |
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ] && [ -f app/build/outputs/apk/release/app-universal-release.apk ]; then
+            cp app/build/outputs/apk/release/app-universal-release.apk app/build/outputs/apk/release/app-release.apk
+          fi
+
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:

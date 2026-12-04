@@ -25,6 +25,12 @@ android {
             useSupportLibrary = true
         }
         buildConfigField("boolean", "IS_NIGHTLY", "false")
+        buildConfigField("String", "ARCHITECTURE", "\"universal\"")
+        buildConfigField("String", "LASTFM_API_KEY", "\"\"")
+        buildConfigField("String", "LASTFM_SECRET", "\"\"")
+        buildConfigField("String", "LIBREFM_API_KEY", "\"\"")
+        buildConfigField("String", "LIBREFM_SECRET", "\"\"")
+        buildConfigField("String", "DISCORD_CLIENT_ID", "\"\"")
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -70,6 +76,11 @@ android {
             isUniversalApk = true
         }
     }
+}
+
+secrets {
+    propertiesFileName = ".env"
+    defaultPropertiesFileName = ".env.example"
 }
 
 kotlin {
@@ -157,14 +168,16 @@ dependencies {
     testImplementation(libs.androidx.test.runner)
 }
 
-val copyDebugApkToRoot by tasks.registering {
-    val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+val copyDebugApkToRoot = tasks.register("copyDebugApkToRoot") {
+    val debugApkDir = layout.buildDirectory.dir("outputs/apk/debug")
     val destinationApk = rootProject.layout.projectDirectory.file("app-debug.apk")
-    inputs.file(sourceApk)
     outputs.file(destinationApk)
     doLast {
-        val src = sourceApk.get().asFile
-        if (src.exists()) {
+        val dir = debugApkDir.get().asFile
+        val src = listOf("app-universal-debug.apk", "app-debug.apk")
+            .map { File(dir, it) }
+            .firstOrNull { it.exists() }
+        if (src != null) {
             src.copyTo(destinationApk.asFile, overwrite = true)
         }
     }

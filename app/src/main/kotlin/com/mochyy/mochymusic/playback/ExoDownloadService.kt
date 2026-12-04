@@ -98,7 +98,7 @@ class ExoDownloadService : DownloadService(
             R.drawable.download,
             null,
             if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
-            else resources.getQuantityString(R.string.n_song, downloads.size, downloads.size),
+            else resources.getQuantityString(R.plurals.n_song, downloads.size, downloads.size),
             downloads,
             notMetRequirements
         )
@@ -118,6 +118,7 @@ class ExoDownloadService : DownloadService(
     ).build()
 
     companion object {
+        private const val TAG = "ExoDownloadService"
         const val JOB_ID = 1
         const val NOTIFICATION_ID = 1
         const val CHANNEL_ID = "download_channel"
