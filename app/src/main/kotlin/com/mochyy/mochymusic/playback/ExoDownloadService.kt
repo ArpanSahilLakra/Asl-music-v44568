@@ -7,14 +7,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import android.androidx.media3.common.util.NotificationUtil
-import android.androidx.media3.common.util.Util
-import android.androidx.media3.exoplayer.offline.Download
-import android.androidx.media3.exoplayer.offline.DownloadManager
-import android.androidx.media3.exoplayer.offline.DownloadNotificationHelper
-import android.androidx.media3.exoplayer.offline.DownloadService
-import android.androidx.media3.exoplayer.scheduler.PlatformScheduler
-import android.androidx.media3.exoplayer.scheduler.Scheduler
+import androidx.media3.common.util.NotificationUtil
+import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadManager
+import androidx.media3.exoplayer.offline.DownloadNotificationHelper
+import androidx.media3.exoplayer.offline.DownloadService
+import androidx.media3.exoplayer.scheduler.PlatformScheduler
+import androidx.media3.exoplayer.scheduler.Scheduler
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.permissions.AppPermissionHelper
 import dagger.hilt.EntryPoint
@@ -73,8 +73,8 @@ class ExoDownloadService : DownloadService(
         runCatching {
             val hasPending = downloadManager.currentDownloads.any {
                 it.state == Download.STATE_QUEUED ||
-                        it.state == Download.STATE_DOWNLOADING ||
-                        it.state == Download.STATE_RESTARTING
+                    it.state == Download.STATE_DOWNLOADING ||
+                    it.state == Download.STATE_RESTARTING
             }
             if (hasPending) {
                 DownloadResumeWorker.enqueue(applicationContext, delaySeconds = 30L)
@@ -91,31 +91,31 @@ class ExoDownloadService : DownloadService(
     override fun getForegroundNotification(
         downloads: MutableList<Download>,
         notMetRequirements: Int
-    ): Notification =
-        Notification.Builder.recoverBuilder(
-            this, downloadUtil.downloadNotificationHelper.buildProgressNotification(
+    ): Notification = Notification.Builder.recoverBuilder(
+        this,
+        downloadUtil.downloadNotificationHelper.buildProgressNotification(
+            this,
+            R.drawable.download,
+            null,
+            if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
+            else resources.getQuantityString(R.string.n_song, downloads.size, downloads.size),
+            downloads,
+            notMetRequirements
+        )
+    ).addAction(
+        Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.close),
+            getString(android.R.string.cancel),
+            PendingIntent.getService(
                 this,
-                R.drawable.download,
-                null,
-                if (downloads.size == 1) Util.fromUtf8Bytes(downloads[0].request.data)
-                else resources.getQuantityString(R.string.n_song, downloads.size, downloads.size),
-                downloads,
-                notMetRequirements
+                0,
+                Intent(this, ExoDownloadService::class.java).setAction(
+                    REMOVE_ALL_PENDING_DOWNLOADS
+                ),
+                PendingIntent.FLAG_IMMUTABLE
             )
-        ).addAction(
-            Notification.Action.Builder(
-                Icon.createWithResource(this, R.drawable.close),
-                getString(android.R.string.cancel),
-                PendingIntent.getService(
-                    this,
-                    0,
-                    Intent(this, ExoDownloadService::class.java).setAction(
-                        REMOVE_ALL_PENDING_DOWNLOADS
-                    ),
-                    PendingIntent.FLAG_IMMUTABLE
-                )
-            ).build()
         ).build()
+    ).build()
 
     companion object {
         const val JOB_ID = 1
