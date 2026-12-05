@@ -285,7 +285,7 @@ fun isDownloaded(context: Context, release: GithubRelease): Boolean {
 
 fun canInstallPackages(context: Context): Boolean =
     android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
-        context.packageManager.canRequestPackageInstalls()
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
 fun requestInstallPermission(context: Context) {
     runCatching {
@@ -303,13 +303,16 @@ fun installApk(context: Context, apk: File): Boolean {
         requestInstallPermission(context)
         return false
     }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", apk)
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+    return runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", apk)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 }
 
 fun formatBytes(bytes: Long): String = when {
