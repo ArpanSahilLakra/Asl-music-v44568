@@ -1368,7 +1368,10 @@ class MainActivity : ComponentActivity() {
                         !privacyAccepted ||
                         remoteSnapshot.shouldShowMaintenance() ||
                         remoteSnapshot.shouldForceUpdate() ||
-                        remoteSnapshot.appConfig.latestVersionCode > BuildConfig.VERSION_CODE
+                        (
+                            remoteSnapshot.appConfig.latestVersionCode > BuildConfig.VERSION_CODE &&
+                                com.mochyy.mochymusic.remote.safeExternalUriOrNull(remoteSnapshot.appConfig.downloadUrl) != null
+                        )
 
                     if (launchIntro.done && !remoteHandlesUpdate) {
                         com.mochyy.mochymusic.ui.component.AppUpdateChecker(

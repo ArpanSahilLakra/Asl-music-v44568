@@ -1,6 +1,7 @@
 {
-  "versionCode": 77,
-  "versionName": "1.0.0",
-  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.0.0-b77/app-release.apk",
-  "releaseNotes": "Naya update 1.0.0 (build 77) available hai."
+  "versionCode": 79,
+  "versionName": "1.0.2",
+  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.0.2-b79/app-release.apk",
+  "releaseNotes": "ASL Beats 1.0.2 (build 79): Fixed APK installer permission, improved remote control stability, and fixed update checker bugs.",
+  "forceUpdate": false
 }

@@ -578,7 +578,9 @@ private fun fetchRemoteVersionInfo(
 ): RemoteAppVersionInfo? {
     if (!jsonUrl.startsWith("https://", ignoreCase = true)) return null
     return runCatching {
-        val connection = (URL(jsonUrl).openConnection() as HttpURLConnection).apply {
+        val separator = if ('?' in jsonUrl) '&' else '?'
+        val requestUrl = "$jsonUrl${separator}t=${System.currentTimeMillis()}"
+        val connection = (URL(requestUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 6_000
             readTimeout = 6_000
