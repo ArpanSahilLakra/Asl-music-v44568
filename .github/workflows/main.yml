@@ -47,6 +47,13 @@ jobs:
       run: |
         printf 'SUPABASE_URL=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" > .env
 
+    - name: Restore Stable Debug Keystore
+      run: |
+        if [ -f debug.keystore.base64 ]; then
+          mkdir -p "$HOME/.android"
+          tr -d '\r\n' < debug.keystore.base64 | base64 -d > "$HOME/.android/debug.keystore"
+        fi
+
     - name: Build Debug APK
       run: |
         if [ -f ./gradlew ]; then

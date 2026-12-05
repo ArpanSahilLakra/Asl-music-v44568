@@ -33,6 +33,13 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      - name: Restore Stable Debug Keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            mkdir -p "$HOME/.android"
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > "$HOME/.android/debug.keystore"
+          fi
+
       - name: Decode Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -42,13 +49,17 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
-            if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
+            EFFECTIVE_ALIAS="$KEY_ALIAS"
+            if [ -z "$EFFECTIVE_ALIAS" ]; then
+              EFFECTIVE_ALIAS=$(keytool -list -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" -storepass "$KEYSTORE_PASSWORD" | grep -i "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | xargs)
+            fi
+            if [ -n "$EFFECTIVE_ALIAS" ] && [ "$EFFECTIVE_ALIAS" != "upload" ]; then
               keytool -changealias \
                 -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" \
                 -storepass "$KEYSTORE_PASSWORD" \
-                -alias "$KEY_ALIAS" \
+                -alias "$EFFECTIVE_ALIAS" \
                 -destalias "upload" \
-                -keypass "$KEY_PASSWORD"
+                -keypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             fi
           fi
 
@@ -74,11 +85,7 @@ jobs:
         run: |
           printf 'SUPABASE_URL=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" > .env
 
-      - name: Build Signed Release APK
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Release APK
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
@@ -98,7 +105,10 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "Detected release tag: ${TAG_NAME}"
 
-      - name: Locate Release APK
+      - name: Locate and Sign Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           APK=$(find app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
           if [ -z "$APK" ]; then
@@ -106,7 +116,31 @@ jobs:
           fi
           echo "Found APK: $APK"
           if [ -z "$APK" ]; then exit 1; fi
-          cp "$APK" app-release.apk
+
+          if [ -f "$GITHUB_WORKSPACE/my-upload-key.jks" ]; then
+            BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+            if [ -z "$BUILD_TOOLS_DIR" ]; then
+              echo "Android build-tools not found"
+              exit 1
+            fi
+            export EFFECTIVE_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            cp "$APK" app-release-unsigned.apk
+            zip -d app-release-unsigned.apk "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
+            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app-release-unsigned.apk app-release-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "$GITHUB_WORKSPACE/my-upload-key.jks" \
+              --ks-pass env:KEYSTORE_PASSWORD \
+              --ks-key-alias upload \
+              --key-pass env:EFFECTIVE_KEY_PASSWORD \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out app-release.apk \
+              app-release-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose app-release.apk
+          else
+            cp "$APK" app-release.apk
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
