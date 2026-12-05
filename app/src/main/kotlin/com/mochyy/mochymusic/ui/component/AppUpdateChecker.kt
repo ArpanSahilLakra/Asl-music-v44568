@@ -104,16 +104,30 @@ class AppUpdater(private val context: Context) {
         apkUrl: String,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid update download URL"))
+        }
+        var connection: HttpURLConnection? = null
         try {
-            val apkFile = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "update.apk",
-            )
+            val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.cacheDir, "updates").apply { mkdirs() }
+            if (!targetDir.exists()) targetDir.mkdirs()
+            val apkFile = File(targetDir, "update.apk")
             if (apkFile.exists()) apkFile.delete()
 
-            val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+            connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
                 instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 30_000
                 connect()
+            }
+
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                return@withContext Result.failure(
+                    IllegalStateException("Update server returned HTTP $statusCode")
+                )
             }
 
             val totalBytes = connection.contentLengthLong
@@ -129,7 +143,7 @@ class AppUpdater(private val context: Context) {
                         downloaded += bytesRead
 
                         val now = System.currentTimeMillis()
-                        if (now - lastUpdate >= 100 || downloaded == totalBytes) {
+                        if (now - lastUpdate >= 100 || (totalBytes > 0 && downloaded == totalBytes)) {
                             lastUpdate = now
                             val progress = if (totalBytes > 0) {
                                 (downloaded.toFloat() / totalBytes).coerceIn(0f, 1f)
@@ -143,10 +157,16 @@ class AppUpdater(private val context: Context) {
                 }
             }
 
+            if (!apkFile.exists() || apkFile.length() <= 0L) {
+                return@withContext Result.failure(IllegalStateException("Downloaded update file is empty"))
+            }
+
             withContext(Dispatchers.Main) { installApk(context, apkFile) }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            connection?.disconnect()
         }
     }
 }

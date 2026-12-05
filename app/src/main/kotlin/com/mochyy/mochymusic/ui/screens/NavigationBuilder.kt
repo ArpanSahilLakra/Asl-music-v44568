@@ -902,6 +902,10 @@ fun NavGraphBuilder.navigationBuilder(
         com.mochyy.mochymusic.ui.screens.settings.AboutSettingsScreen(navController = navController)
     }
 
+    composable(com.mochyy.mochymusic.ui.screens.settings.ROUTE_SEND_FEEDBACK) {
+        com.mochyy.mochymusic.ui.screens.settings.SendFeedbackScreen(navController = navController)
+    }
+
     composable(
         route = "${com.mochyy.mochymusic.ui.screens.vibe.ROUTE_FIND_THIS_VIBE}?songId={songId}&title={title}&artist={artist}&album={album}&thumb={thumb}",
         arguments = listOf(

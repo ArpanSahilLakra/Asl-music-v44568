@@ -63,6 +63,7 @@ constructor(
     @ApplicationContext val context: Context,
     val database: MusicDatabase,
     val downloadUtil: DownloadUtil,
+    val remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository,
 ) : MediaLibrarySession.Callback {
     private val scope = CoroutineScope(Dispatchers.Main) + Job()
     lateinit var service: MusicService
@@ -88,12 +89,40 @@ constructor(
         )
     }
 
+    override fun onMediaButtonEvent(
+        session: MediaSession,
+        controllerInfo: MediaSession.ControllerInfo,
+        intent: android.content.Intent,
+    ): Boolean {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            if (::service.isInitialized) service.enforceBanStopPlayback()
+            return true
+        }
+        return super.onMediaButtonEvent(session, controllerInfo, intent)
+    }
+
+    override fun onPlayerCommandRequest(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        playerCommand: Int,
+    ): Int {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            if (::service.isInitialized) service.enforceBanStopPlayback()
+            return SessionError.ERROR_PERMISSION_DENIED
+        }
+        return super.onPlayerCommandRequest(session, controller, playerCommand)
+    }
+
     override fun onCustomCommand(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
         customCommand: SessionCommand,
         args: Bundle,
     ): ListenableFuture<SessionResult> {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            if (::service.isInitialized) service.enforceBanStopPlayback()
+            return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+        }
         when (customCommand.customAction) {
             MediaSessionConstants.ACTION_TOGGLE_LIKE -> toggleLike()
             MediaSessionConstants.ACTION_TOGGLE_START_RADIO -> toggleStartRadio()
@@ -111,6 +140,9 @@ constructor(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo
     ): ListenableFuture<MediaItemsWithStartPosition> {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            return Futures.immediateFailedFuture(IllegalStateException("Account suspended"))
+        }
         return SettableFuture.create<MediaItemsWithStartPosition>()
     }
 

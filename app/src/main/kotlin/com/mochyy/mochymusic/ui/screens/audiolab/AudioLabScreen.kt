@@ -135,18 +135,33 @@ fun AudioLabScreen(
                 modifier = modifier,
             ) { QualitySketch(quality, firstProvider) }
         }
+        val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+        val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(com.mochyy.mochymusic.remote.RemoteConfigSnapshot()) })
+        val crossfadeAllowed = remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE)
+        val labContext = androidx.compose.ui.platform.LocalContext.current
         val transition: @Composable (Modifier) -> Unit = { modifier ->
+            val effectiveMode = if (crossfadeAllowed) mode.playable() else CrossmixMode.OFF
             SmallHubCard(
                 title = "Transition",
-                status = when (mode.playable()) {
+                status = when (effectiveMode) {
                     CrossmixMode.OFF -> "Off"
                     CrossmixMode.AUTO_CROSSFADE -> "Auto"
                     CrossmixMode.MANUAL_CROSSFADE -> "Manual"
                     CrossmixMode.CROSSMIX -> "CrossMix"
                 },
-                onClick = { navController.navigate("crossmix_settings") },
+                onClick = {
+                    if (crossfadeAllowed) {
+                        navController.navigate("crossmix_settings")
+                    } else {
+                        android.widget.Toast.makeText(
+                            labContext,
+                            remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                },
                 modifier = modifier,
-            ) { TransitionSketch(active = mode != CrossmixMode.OFF) }
+            ) { TransitionSketch(active = effectiveMode != CrossmixMode.OFF) }
         }
 
         val outputs = LocalPlayerConnection.current?.service?.audioOutputs

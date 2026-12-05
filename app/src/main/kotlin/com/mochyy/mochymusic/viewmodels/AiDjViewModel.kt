@@ -48,6 +48,7 @@ class AiDjViewModel @Inject constructor(
     private val database: MusicDatabase,
     private val aiRepository: GeminiMusicAiRepository,
     private val actionExecutor: AiActionExecutor,
+    private val remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository,
 ) : ViewModel() {
 
     private val _selectedPersona = MutableStateFlow(DjPersona.NIGHT_DRIVE)
@@ -110,6 +111,7 @@ class AiDjViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = AiUiState.Loading
             _statusMessage.value = null
+            remoteConfigRepository.recordAiDjUse()
             try {
                 applyCrossmixSettings(useCrossmix, fadeSecs)
 

@@ -107,6 +107,16 @@ fun VisualizerStudioScreen(
     viewModel: VisualizerStudioViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(com.mochyy.mochymusic.remote.RemoteConfigSnapshot()) })
+    if (!remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_VISUALIZER)) {
+        com.mochyy.mochymusic.remote.FeatureDisabledScreen(
+            title = "3D Visualizer Studio",
+            message = remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_VISUALIZER),
+            onBack = { navController.popBackStack() },
+        )
+        return
+    }
     val playerConnection = LocalPlayerConnection.current
     val config by viewModel.config.collectAsState()
     val savedPresets by viewModel.savedPresets.collectAsState()

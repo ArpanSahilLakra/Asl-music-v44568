@@ -65,22 +65,24 @@ class MusicAlarmReceiver : BroadcastReceiver() {
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_BASE_ID + alarmId.toInt(), notification)
         }
 
-        // Start MusicService properly as a mediaPlayback foreground service so audio plays even when killed.
-        val serviceIntent = Intent(appContext, MusicService::class.java).apply {
-            action = MusicService.ACTION_START_ALARM_PLAYBACK
-            putExtra(MusicService.EXTRA_ALARM_LABEL, label)
-            putExtra(MusicService.EXTRA_ALARM_FADE_IN_SECONDS, fadeSeconds)
-            if (!targetSongId.isNullOrBlank()) {
-                putExtra(MusicService.EXTRA_ALARM_TARGET_SONG_ID, targetSongId)
+        if (!com.mochyy.mochymusic.remote.RemoteConfigRepository.isBannedFast(appContext)) {
+            // Start MusicService properly as a mediaPlayback foreground service so audio plays even when killed.
+            val serviceIntent = Intent(appContext, MusicService::class.java).apply {
+                action = MusicService.ACTION_START_ALARM_PLAYBACK
+                putExtra(MusicService.EXTRA_ALARM_LABEL, label)
+                putExtra(MusicService.EXTRA_ALARM_FADE_IN_SECONDS, fadeSeconds)
+                if (!targetSongId.isNullOrBlank()) {
+                    putExtra(MusicService.EXTRA_ALARM_TARGET_SONG_ID, targetSongId)
+                }
+                if (!targetPlaylistId.isNullOrBlank()) {
+                    putExtra(MusicService.EXTRA_ALARM_TARGET_PLAYLIST_ID, targetPlaylistId)
+                }
             }
-            if (!targetPlaylistId.isNullOrBlank()) {
-                putExtra(MusicService.EXTRA_ALARM_TARGET_PLAYLIST_ID, targetPlaylistId)
+            try {
+                ContextCompat.startForegroundService(appContext, serviceIntent)
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to start MusicService foreground service for alarm %d", alarmId)
             }
-        }
-        try {
-            ContextCompat.startForegroundService(appContext, serviceIntent)
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to start MusicService foreground service for alarm %d", alarmId)
         }
 
         if (alarmId > 0L) {

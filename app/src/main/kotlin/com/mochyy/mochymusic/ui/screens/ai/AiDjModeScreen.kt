@@ -80,6 +80,17 @@ fun AiDjModeScreen(
     viewModel: AiDjViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(com.mochyy.mochymusic.remote.RemoteConfigSnapshot()) })
+    if (!remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_AI_DJ)) {
+        com.mochyy.mochymusic.remote.FeatureDisabledScreen(
+            title = "AI DJ Deck",
+            message = remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_AI_DJ),
+            onBack = { navController.popBackStack() },
+        )
+        return
+    }
+    val crossfadeAllowed = remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE)
     val playerConnection = LocalPlayerConnection.current
     val currentMeta = playerConnection?.mediaMetadata?.collectAsState()?.value
     val selectedPersona by viewModel.selectedPersona.collectAsState()
@@ -282,8 +293,18 @@ fun AiDjModeScreen(
                             )
                         }
                         Switch(
-                            checked = smartCrossmixEnabled,
-                            onCheckedChange = viewModel::toggleSmartCrossmix,
+                            checked = crossfadeAllowed && smartCrossmixEnabled,
+                            onCheckedChange = { enabled ->
+                                if (!crossfadeAllowed && enabled) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                } else {
+                                    viewModel.toggleSmartCrossmix(enabled)
+                                }
+                            },
                             modifier = Modifier.testTag("ai_dj_crossmix_switch"),
                         )
                     }
@@ -300,7 +321,7 @@ fun AiDjModeScreen(
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "${crossfadeSeconds.toInt()}s",
+                                text = if (crossfadeAllowed) "${crossfadeSeconds.toInt()}s" else "Off",
                                 color = Color(0xFFF472B6),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
@@ -309,6 +330,7 @@ fun AiDjModeScreen(
                         Slider(
                             value = crossfadeSeconds,
                             onValueChange = viewModel::updateCrossfadeSeconds,
+                            enabled = crossfadeAllowed,
                             valueRange = 2f..12f,
                             steps = 9,
                             colors = SliderDefaults.colors(

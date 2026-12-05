@@ -36,8 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavController
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.remote.LocalRemoteConfigRepository
+import com.mochyy.mochymusic.remote.RemoteConfigSnapshot
 
 /**
  * Compact, high-craft entry shelf on HomeScreen providing 1-tap access to ASL Beats AI Studio
@@ -48,9 +52,18 @@ fun AiStudioHomeShelf(
     navController: NavController,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val aiKeyStore = LocalAiKeyStore.current
     val aiConfig by (aiKeyStore?.config?.collectAsState() ?: remember { mutableStateOf(null) })
+    val remoteRepo = LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(RemoteConfigSnapshot()) })
     var showKeyRequiredDialog by remember { mutableStateOf(false) }
+
+    fun checkFeatureEnabled(flagKey: String): Boolean {
+        if (remoteSnapshot.isFeatureEnabled(flagKey)) return true
+        Toast.makeText(context, remoteSnapshot.featureDisabledMessage(flagKey), Toast.LENGTH_LONG).show()
+        return false
+    }
 
     fun openAiRoute(route: String) {
         val hasKey = aiConfig?.hasKey ?: aiKeyStore?.hasConfiguredKey() ?: false
@@ -150,7 +163,11 @@ fun AiStudioHomeShelf(
                     iconRes = R.drawable.equalizer,
                     colors = listOf(Color(0xFF0891B2), Color(0xFF1D4ED8)),
                     tag = "home_open_visualizer_studio",
-                    onClick = { navController.navigate("visualizer_studio") },
+                    onClick = {
+                        if (checkFeatureEnabled(RemoteConfigSnapshot.FLAG_VISUALIZER)) {
+                            navController.navigate("visualizer_studio")
+                        }
+                    },
                 )
             }
             item(key = "studio_mastering") {
@@ -190,7 +207,11 @@ fun AiStudioHomeShelf(
                     iconRes = R.drawable.discover_tune,
                     colors = listOf(Color(0xFFDB2777), Color(0xFF9D174D)),
                     tag = "home_open_ai_dj_mode",
-                    onClick = { openAiRoute("ai_dj_mode") },
+                    onClick = {
+                        if (checkFeatureEnabled(RemoteConfigSnapshot.FLAG_AI_DJ)) {
+                            openAiRoute("ai_dj_mode")
+                        }
+                    },
                 )
             }
             item(key = "studio_screenshot_scan") {

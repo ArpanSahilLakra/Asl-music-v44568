@@ -30,6 +30,7 @@ private const val TAG = "HumSearchViewModel"
 class HumSearchViewModel @Inject constructor(
     private val aiRepository: GeminiMusicAiRepository,
     private val actionExecutor: AiActionExecutor,
+    private val remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository,
 ) : ViewModel() {
 
     private val recordingFlag = AtomicBoolean(false)
@@ -63,6 +64,13 @@ class HumSearchViewModel @Inject constructor(
      * Starts live microphone capture (caller must have verified RECORD_AUDIO permission).
      */
     fun startHummingCapture() {
+        val snapshot = remoteConfigRepository.snapshot.value
+        if (!snapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_HUM_SEARCH)) {
+            _uiState.value = AiUiState.Error(
+                snapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_HUM_SEARCH)
+            )
+            return
+        }
         if (recordingFlag.get() || _uiState.value is AiUiState.Loading) return
         recordingFlag.set(true)
         _isRecording.value = true
@@ -93,6 +101,7 @@ class HumSearchViewModel @Inject constructor(
                 }
 
                 _uiState.value = AiUiState.Loading
+                remoteConfigRepository.recordHumSearchUse()
                 val result = aiRepository.identifySongFromHumming(
                     wavBytes = sample.wavBytes,
                     melodyContourNotes = sample.pitchContourSummary,

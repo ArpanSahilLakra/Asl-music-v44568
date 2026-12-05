@@ -56,7 +56,9 @@ class MusicWidgetReceiver : AppWidgetProvider() {
 
         when (intent.action) {
             ACTION_PLAY_PAUSE, ACTION_LIKE, ACTION_NEXT, ACTION_PREVIOUS -> {
-
+                if (com.mochyy.mochymusic.remote.RemoteConfigRepository.isBannedFast(context)) {
+                    return
+                }
                 val serviceIntent = Intent(context, MusicService::class.java).apply {
                     action = intent.action
                     putExtras(intent)

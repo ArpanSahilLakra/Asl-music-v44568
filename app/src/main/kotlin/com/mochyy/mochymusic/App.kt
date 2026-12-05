@@ -72,6 +72,7 @@ class App : Application(), SingletonImageLoader.Factory {
 
         AppLanguage.initialize(this)
         CrashHandler.install(this)
+        com.mochyy.mochymusic.remote.SanitizedCrashReporter.install(this)
         com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.initialize(this)
 
         CipherDeobfuscator.initialize(this)

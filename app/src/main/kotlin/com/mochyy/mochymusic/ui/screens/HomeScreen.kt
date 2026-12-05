@@ -1404,6 +1404,9 @@ fun HomeScreen(
                 }
 
                 if (!launchHold) {
+                    item(key = "remote_home_section", contentType = "remote_home") {
+                        com.mochyy.mochymusic.remote.RemoteHomeSection()
+                    }
                     item(key = "asl_ai_studio_shelf", contentType = "ai_studio") {
                         com.mochyy.mochymusic.ui.screens.ai.AiStudioHomeShelf(
                             navController = navController,

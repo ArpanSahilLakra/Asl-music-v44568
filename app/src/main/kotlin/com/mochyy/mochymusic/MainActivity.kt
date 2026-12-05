@@ -286,6 +286,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var aiKeyStore: com.mochyy.mochymusic.ai.AiKeyStore
 
+    @Inject
+    lateinit var remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
 
@@ -348,7 +351,15 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun onResume() {
+        super.onResume()
+        remoteConfigRepository.onAppVisibilityChanged(true)
+    }
+
     override fun onStop() {
+        if (!isChangingConfigurations) {
+            remoteConfigRepository.onAppVisibilityChanged(false)
+        }
         playerConnection?.isUiVisible?.value = false
         unbindService(serviceConnection)
         super.onStop()
@@ -893,6 +904,7 @@ class MainActivity : ComponentActivity() {
                     LocalLaunchIntro provides launchIntro,
                     com.mochyy.mochymusic.ui.component.LocalBlurQuality provides blurQuality,
                     com.mochyy.mochymusic.ui.screens.ai.LocalAiKeyStore provides aiKeyStore,
+                    com.mochyy.mochymusic.remote.LocalRemoteConfigRepository provides remoteConfigRepository,
                 ) {
                     com.mochyy.mochymusic.ui.component.PopupSheetHost(
                         states = listOf(
@@ -1349,13 +1361,27 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (launchIntro.done) {
+                    val remoteSnapshot by remoteConfigRepository.snapshot.collectAsState()
+                    val remoteUserState by remoteConfigRepository.userState.collectAsState()
+                    val privacyAccepted by remoteConfigRepository.privacyConsentAccepted.collectAsState()
+                    val remoteHandlesUpdate = remoteUserState.isCurrentlyBanned() ||
+                        !privacyAccepted ||
+                        remoteSnapshot.shouldShowMaintenance() ||
+                        remoteSnapshot.shouldForceUpdate() ||
+                        remoteSnapshot.appConfig.latestVersionCode > BuildConfig.VERSION_CODE
+
+                    if (launchIntro.done && !remoteHandlesUpdate) {
                         com.mochyy.mochymusic.ui.component.AppUpdateChecker(
                             jsonUrl = "https://raw.githubusercontent.com/ArpanSahilLakra/Asl-music-v44568/main/version.json",
                             currentVersionCode = BuildConfig.VERSION_CODE,
                             forceUpdate = false,
                         )
                     }
+
+                    com.mochyy.mochymusic.remote.RemoteControlOverlayHost(
+                        repository = remoteConfigRepository,
+                        launchIntroDone = launchIntro.done,
+                    )
 
                 }
             }

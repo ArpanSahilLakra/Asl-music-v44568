@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -259,6 +261,11 @@ private val SettingsIndex = listOf(
     SettingsEntry("Microphone permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "record audio voice dj hum search mic"),
     SettingsEntry("Alarms & reminders permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "schedule exact alarm wake music"),
 
+    // Feedback, Privacy & ASL ID
+    SettingsEntry("Send feedback", "Feedback", ROUTE_SEND_FEEDBACK, "send feedback bug report song request idea suggestion support contact"),
+    SettingsEntry("My ASL ID", "Privacy & Support", "remote_my_asl_id", "my asl id user id support code copy"),
+    SettingsEntry("Privacy policy", "Privacy & Support", "remote_privacy_policy", "privacy policy data notice terms"),
+
     // About
     SettingsEntry("About", "About", com.mochyy.mochymusic.ui.screens.ai.ROUTE_ABOUT_SETTINGS, "about asl beats version creator developer arpan sahil lakra asl credits license"),
 )
@@ -310,9 +317,80 @@ private val IconBgColor = Color(0xFF333338)
 @Composable
 fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null) {
     val focusManager = LocalFocusManager.current
+    val settingsContext = LocalContext.current
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    var showMyAslIdDialog by remember { mutableStateOf(false) }
     // on a wide screen the list stays put and its pages open beside it
     val open: (String) -> Unit = { route ->
-        if (pane != null) navController.openSettingsPage(route) else navController.navigate(route)
+        val snapshot = remoteRepo?.snapshot?.value
+        when {
+            route == "remote_privacy_policy" -> {
+                com.mochyy.mochymusic.remote.openExternalUrlSafely(
+                    settingsContext,
+                    com.mochyy.mochymusic.remote.SupabaseConfig.PRIVACY_POLICY_URL,
+                )
+            }
+            route == "remote_my_asl_id" -> {
+                showMyAslIdDialog = true
+            }
+            route == "crossmix_settings" && snapshot != null && !snapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE) -> {
+                android.widget.Toast.makeText(
+                    settingsContext,
+                    snapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+            pane != null -> navController.openSettingsPage(route)
+            else -> navController.navigate(route)
+        }
+    }
+
+    if (showMyAslIdDialog) {
+        val observedShortId = remoteRepo?.shortUserId?.collectAsState()?.value.orEmpty()
+        val shortAslId = observedShortId.take(12)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showMyAslIdDialog = false },
+            title = { Text("My ASL ID", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Share this short support ID if you ever contact support:",
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        text = shortAslId.ifBlank { "Loading..." },
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        modifier = Modifier.testTag("my_asl_id_value"),
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        if (shortAslId.isNotBlank()) {
+                            val clipboard = settingsContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("ASL ID", shortAslId))
+                            android.widget.Toast.makeText(settingsContext, "ASL ID copied", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        showMyAslIdDialog = false
+                    },
+                    enabled = shortAslId.isNotBlank(),
+                    modifier = Modifier.testTag("my_asl_id_copy_button"),
+                ) {
+                    Text("Copy")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showMyAslIdDialog = false },
+                    modifier = Modifier.testTag("my_asl_id_close_button"),
+                ) {
+                    Text("Close")
+                }
+            },
+        )
     }
     val selected = pane?.selectedRoute
     val scrollState = rememberScrollState()
@@ -608,6 +686,27 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                             iconRes = R.drawable.library_add,
                             selected = selected == "modules",
                             onClick = { open("modules") }
+                        )
+
+                        CategoryBubble(
+                            title = "Send feedback",
+                            iconRes = R.drawable.chat_msg,
+                            selected = selected == ROUTE_SEND_FEEDBACK,
+                            onClick = { open(ROUTE_SEND_FEEDBACK) }
+                        )
+
+                        CategoryBubble(
+                            title = "My ASL ID",
+                            iconRes = R.drawable.info,
+                            selected = false,
+                            onClick = { open("remote_my_asl_id") }
+                        )
+
+                        CategoryBubble(
+                            title = "Privacy policy",
+                            iconRes = R.drawable.web_link,
+                            selected = false,
+                            onClick = { open("remote_privacy_policy") }
                         )
 
                         CategoryBubble(

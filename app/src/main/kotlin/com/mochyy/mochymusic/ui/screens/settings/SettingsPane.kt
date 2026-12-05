@@ -69,6 +69,7 @@ val SettingsPaneRoutes = setOf(
     com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS,
     com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS,
     com.mochyy.mochymusic.ui.screens.ai.ROUTE_ABOUT_SETTINGS,
+    ROUTE_SEND_FEEDBACK,
 )
 
 // how wide the list is beside the open page

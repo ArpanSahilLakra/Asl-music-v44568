@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,9 @@ import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.remote.LocalRemoteConfigRepository
+import com.mochyy.mochymusic.remote.RemoteAdConfig
+import com.mochyy.mochymusic.remote.RemoteAdPolicy
 import timber.log.Timber
 
 /**
@@ -43,14 +47,25 @@ import timber.log.Timber
  *
  * Uses [BoxWithConstraints] to compute the anchored adaptive banner width dynamically,
  * forwards lifecycle pause/resume/destroy events to [AdView], and collapses seamlessly
- * when offline, in Compose previews, or if ad loading fails.
+ * when offline, in Compose previews, when disabled via remote config, or if ad loading fails.
  */
 @Composable
 fun AdMobBanner(
     modifier: Modifier = Modifier,
     adUnitId: String = stringResource(R.string.admob_banner_unit_id),
 ) {
-    if (LocalInspectionMode.current || adUnitId.isBlank()) return
+    if (LocalInspectionMode.current) return
+
+    val remoteRepo = LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(null) })
+    val remoteUserState by (remoteRepo?.userState?.collectAsState() ?: remember { mutableStateOf(null) })
+    val adConfig = remoteSnapshot?.adConfig ?: RemoteAdConfig()
+    val isVip = remoteUserState?.vip == true
+
+    if (!RemoteAdPolicy.isBannerEnabled(adConfig, isVip = isVip)) return
+
+    val effectiveAdUnitId = RemoteAdPolicy.resolveBannerUnitId(adConfig, adUnitId)
+    if (effectiveAdUnitId.isBlank()) return
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -67,10 +82,10 @@ fun AdMobBanner(
         val availableWidthDp = (maxWidth.value.toInt() - horizontalInsetDp * 2)
             .coerceIn(320, 600)
 
-        var isLoaded by remember(adUnitId, availableWidthDp) { mutableStateOf(false) }
-        var hasFailed by remember(adUnitId, availableWidthDp) { mutableStateOf(false) }
+        var isLoaded by remember(effectiveAdUnitId, availableWidthDp) { mutableStateOf(false) }
+        var hasFailed by remember(effectiveAdUnitId, availableWidthDp) { mutableStateOf(false) }
 
-        val adView = remember(context, adUnitId, availableWidthDp) {
+        val adView = remember(context, effectiveAdUnitId, availableWidthDp) {
             runCatching {
                 val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
                     context,
@@ -81,7 +96,7 @@ fun AdMobBanner(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                     )
-                    this.adUnitId = adUnitId
+                    this.adUnitId = effectiveAdUnitId
                     setAdSize(adSize)
                     adListener = object : AdListener() {
                         override fun onAdLoaded() {

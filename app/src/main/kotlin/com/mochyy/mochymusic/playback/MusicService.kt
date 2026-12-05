@@ -338,6 +338,12 @@ class MusicService :
     @Inject
     lateinit var widgetManager: MochyWidgetManager
 
+    @Inject
+    lateinit var remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository
+
+    private var remotePlayTimerJob: Job? = null
+    private var remotePlayCountedSongId: String? = null
+
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
@@ -872,6 +878,14 @@ class MusicService :
         val sessionToken = SessionToken(this, ComponentName(this, MusicService::class.java))
         val controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture.addListener({ runCatching { controllerFuture.get() } }, MoreExecutors.directExecutor())
+
+        scope.launch {
+            remoteConfigRepository.userState.collect { userState ->
+                if (userState.isCurrentlyBanned()) {
+                    enforceBanStopPlayback()
+                }
+            }
+        }
 
         connectivityManager = getSystemService()!!
         connectivityObserver = NetworkConnectivityObserver(this)
@@ -1986,6 +2000,10 @@ class MusicService :
         queue: Queue,
         playWhenReady: Boolean = true,
     ) {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            enforceBanStopPlayback()
+            return
+        }
         if (!scope.isActive) scope = CoroutineScope(Dispatchers.Main) + Job()
 
         if (!playerInitialized.value) {
@@ -3154,6 +3172,10 @@ class MusicService :
         val newMeta = newMediaItem?.metadata
 
         if (previousMeta != null && previousMeta.id != newMeta?.id) {
+            if (trackingPlayedMs >= 30_000L && remotePlayCountedSongId != previousMeta.id) {
+                remotePlayCountedSongId = previousMeta.id
+                remoteConfigRepository.recordPlay()
+            }
             val durationMs = previousMeta.duration * 1000L
             val isSkip = trackingPlayedMs in 300 until 30_000 && (durationMs <= 0 || trackingPlayedMs < durationMs / 2) && (durationMs !in 1 until 40_000)
             val isFullPlay = trackingPlayedMs >= 30_000 || (durationMs > 0 && trackingPlayedMs >= (durationMs * 0.8f).toLong())
@@ -3184,23 +3206,37 @@ class MusicService :
         trackingMetadata = newMeta
         trackingPlayedMs = 0L
         trackingPlayingSince = if (player.isPlaying && newMeta != null) now else -1L
+        remotePlayCountedSongId = null
+        remotePlayTimerJob?.cancel()
+        remotePlayTimerJob = null
+        if (player.isPlaying && newMeta != null) {
+            scheduleRemotePlayCounter(newMeta.id)
+        }
         if (lastFullyPlayedSongId == null && newMeta != null) {
             lastFullyPlayedSongId = newMeta.id
         }
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying && remoteConfigRepository.isCurrentlyBanned()) {
+            enforceBanStopPlayback()
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (isPlaying) {
             if (trackingPlayingSince < 0 && trackingMetadata != null) {
                 trackingPlayingSince = now
             }
+            scheduleRemotePlayCounter(trackingMetadata?.id ?: player.currentMediaItem?.mediaId)
         } else {
             if (trackingPlayingSince >= 0) {
                 trackingPlayedMs += (now - trackingPlayingSince)
                 trackingPlayingSince = -1L
             }
+            remotePlayTimerJob?.cancel()
+            remotePlayTimerJob = null
         }
+        remoteConfigRepository.onPlaybackPlayingChanged(isPlaying)
     }
 
     override fun onMediaItemTransition(
@@ -4855,6 +4891,9 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        remotePlayTimerJob?.cancel()
+        remotePlayTimerJob = null
+        remoteConfigRepository.onPlaybackPlayingChanged(false)
         pulseSyncTapJob?.cancel()
         pulseSyncTapJob = null
         com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.publishPlaybackFrame(
@@ -4916,7 +4955,66 @@ class MusicService :
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
 
+    private fun scheduleRemotePlayCounter(songId: String?) {
+        if (songId.isNullOrBlank() || remotePlayCountedSongId == songId) return
+        val remainingMs = (30_000L - trackingPlayedMs).coerceAtLeast(0L)
+        remotePlayTimerJob?.cancel()
+        remotePlayTimerJob = scope.launch {
+            if (remainingMs > 0L) delay(remainingMs)
+            val activeSongId = trackingMetadata?.id ?: player.currentMediaItem?.mediaId
+            if (player.isPlaying && activeSongId == songId && remotePlayCountedSongId != songId) {
+                remotePlayCountedSongId = songId
+                remoteConfigRepository.recordPlay()
+            }
+        }
+    }
+
+    internal fun enforceBanStopPlayback() {
+        remotePlayTimerJob?.cancel()
+        remotePlayTimerJob = null
+        audioRefreshJob?.cancel()
+        audioRefreshJob = null
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        runCatching {
+            fadingPlayer?.let { secondary ->
+                secondary.pause()
+                secondary.stop()
+                secondary.release()
+            }
+            fadingPlayer = null
+        }
+        runCatching {
+            if (::player.isInitialized) {
+                player.pause()
+                player.stop()
+                player.clearMediaItems()
+            }
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
+        runCatching { updateWidgetUI(false) }
+        remoteConfigRepository.onPlaybackPlayingChanged(false)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            when (intent?.action) {
+                MusicWidgetReceiver.ACTION_PLAY_PAUSE,
+                MusicWidgetReceiver.ACTION_LIKE,
+                MusicWidgetReceiver.ACTION_NEXT,
+                MusicWidgetReceiver.ACTION_PREVIOUS,
+                ACTION_START_ALARM_PLAYBACK -> {
+                    enforceBanStopPlayback()
+                    return START_NOT_STICKY
+                }
+            }
+        }
         when (intent?.action) {
             MusicWidgetReceiver.ACTION_PLAY_PAUSE -> {
                 if (player.isPlaying) player.pause() else player.play()

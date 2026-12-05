@@ -99,6 +99,8 @@ fun PlayerActionMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val trackInfo by playerConnection.uiState.trackInfo.collectAsState()
     val context = LocalContext.current
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(com.mochyy.mochymusic.remote.RemoteConfigSnapshot()) })
     val density = LocalDensity.current
 
     val database = LocalDatabase.current
@@ -425,7 +427,15 @@ fun PlayerActionMenu(
                         title = "3D Visualizer Studio",
                         onClick = {
                             onDismiss()
-                            onOpenRoute("visualizer_studio")
+                            if (remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_VISUALIZER)) {
+                                onOpenRoute("visualizer_studio")
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_VISUALIZER),
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         },
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -452,7 +462,15 @@ fun PlayerActionMenu(
                         title = "AI DJ Deck & CrossMix",
                         onClick = {
                             onDismiss()
-                            onOpenRoute("ai_dj_mode")
+                            if (remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_AI_DJ)) {
+                                onOpenRoute("ai_dj_mode")
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_AI_DJ),
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         },
                     )
                 }

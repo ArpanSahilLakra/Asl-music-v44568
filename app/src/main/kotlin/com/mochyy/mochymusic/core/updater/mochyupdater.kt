@@ -31,12 +31,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Observer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +69,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -137,38 +140,42 @@ fun UpdateScreen(navController: NavHostController) {
         DownloadNotificationManager.initialize(context)
     }
 
-    LaunchedEffect(Unit) {
-        WorkManager.getInstance(context)
+    DisposableEffect(context) {
+        val liveData = WorkManager.getInstance(context)
             .getWorkInfosForUniqueWorkLiveData("update_download")
-            .observeForever { workInfos ->
-                val workInfo = workInfos?.firstOrNull() ?: return@observeForever
+        val observer = Observer<List<WorkInfo>> { workInfos ->
+            val workInfo = workInfos?.firstOrNull() ?: return@Observer
 
-                when (workInfo.state) {
-                    WorkInfo.State.RUNNING -> {
-                        isDownloading = true
-                        downloadProgress = workInfo.progress.getFloat("progress", 0f)
-                    }
-                    WorkInfo.State.SUCCEEDED -> {
-                        isDownloading = false
-                        isDownloadComplete = true
-                        val filePath = workInfo.outputData.getString("file_path")
-                        if (filePath != null) {
-                            downloadedFile = File(filePath)
-                        }
-                    }
-                    WorkInfo.State.FAILED -> {
-                        isDownloading = false
-                        scope.launch {
-                            snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
-                        }
-                    }
-                    WorkInfo.State.CANCELLED -> {
-                        isDownloading = false
-                        downloadProgress = 0f
-                    }
-                    else -> {}
+            when (workInfo.state) {
+                WorkInfo.State.RUNNING -> {
+                    isDownloading = true
+                    downloadProgress = workInfo.progress.getFloat("progress", 0f)
                 }
+                WorkInfo.State.SUCCEEDED -> {
+                    isDownloading = false
+                    isDownloadComplete = true
+                    val filePath = workInfo.outputData.getString("file_path")
+                    if (filePath != null) {
+                        downloadedFile = File(filePath)
+                    }
+                }
+                WorkInfo.State.FAILED -> {
+                    isDownloading = false
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
+                    }
+                }
+                WorkInfo.State.CANCELLED -> {
+                    isDownloading = false
+                    downloadProgress = 0f
+                }
+                else -> {}
             }
+        }
+        liveData.observeForever(observer)
+        onDispose {
+            liveData.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(isDownloadComplete, downloadedFile) {
@@ -476,7 +483,17 @@ fun UpdateScreen(navController: NavHostController) {
                                             text = annotatedText,
                                             onClick = { offset ->
                                                 annotatedText.getStringAnnotations("URL", offset, offset).firstOrNull()?.let {
-                                                    ContextCompat.startActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(it.item)), null)
+                                                    if (it.item.startsWith("https://", ignoreCase = true) ||
+                                                        it.item.startsWith("http://", ignoreCase = true)
+                                                    ) {
+                                                        runCatching {
+                                                            ContextCompat.startActivity(
+                                                                context,
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse(it.item)),
+                                                                null,
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             },
                                             style = MaterialTheme.typography.bodyMedium.copy(
@@ -611,12 +628,20 @@ private fun formatGitHubDate(githubDate: String): String = try {
     githubDate
 }
 
-fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
-    val latestVersionClean = latestVersion.removePrefix("b").removePrefix("v")
-    val currentVersionClean = currentVersion.removePrefix("b").removePrefix("v")
+private val BuildSuffixRegex = Regex("-b(\\d+)$", RegexOption.IGNORE_CASE)
 
-    val latestParts = latestVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
-    val currentParts = currentVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
+private fun parseVersionBaseAndBuild(version: String): Pair<List<Int>, Int?> {
+    val trimmed = version.trim().removePrefix("b").removePrefix("v")
+    val buildMatch = BuildSuffixRegex.find(trimmed)
+    val buildNumber = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+    val semverPart = if (buildMatch != null) trimmed.substring(0, buildMatch.range.first) else trimmed
+    val parts = semverPart.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    return parts to buildNumber
+}
+
+fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
+    val (latestParts, latestBuild) = parseVersionBaseAndBuild(latestVersion)
+    val (currentParts, currentBuild) = parseVersionBaseAndBuild(currentVersion)
 
     for (i in 0 until maxOf(latestParts.size, currentParts.size)) {
         val latest = latestParts.getOrElse(i) { 0 }
@@ -627,14 +652,36 @@ fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
         }
     }
 
-    if (latestVersionClean == currentVersionClean) {
-        val latestIsBeta = latestVersion.startsWith("b")
-        val currentIsBeta = currentVersion.startsWith("b")
-
-        if (currentIsBeta && !latestIsBeta) return true
+    if (latestBuild != null) {
+        val effectiveCurrentBuild = currentBuild ?: BuildConfig.VERSION_CODE
+        if (latestBuild > effectiveCurrentBuild) return true
+        if (latestBuild < effectiveCurrentBuild) return false
     }
 
+    val latestIsBeta = latestVersion.trim().startsWith("b")
+    val currentIsBeta = currentVersion.trim().startsWith("b")
+    if (currentIsBeta && !latestIsBeta) return true
+
     return false
+}
+
+private fun fetchUrlTextWithTimeout(urlString: String): String {
+    val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        instanceFollowRedirects = true
+        setRequestProperty("Accept", "application/json")
+    }
+    return try {
+        val code = connection.responseCode
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code")
+        }
+        connection.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        connection.disconnect()
+    }
 }
 
 suspend fun checkForUpdate(
@@ -644,8 +691,7 @@ suspend fun checkForUpdate(
 ) {
     withContext(Dispatchers.IO) {
         try {
-            val url = URL("https://api.github.com/repos/ArpanSahilLakra/Asl-music-v44568/releases")
-            val json = url.openStream().bufferedReader().use { it.readText() }
+            val json = fetchUrlTextWithTimeout("https://api.github.com/repos/ArpanSahilLakra/Asl-music-v44568/releases")
             val releases = JSONArray(json)
 
             val currentVersion = BuildConfig.VERSION_NAME
@@ -656,8 +702,9 @@ suspend fun checkForUpdate(
 
             if (betaEnabled) {
                 try {
-                    val nightlyUrl = URL("https://api.github.com/repos/ArpanSahilLakra/Asl-music-v44568/actions/workflows/main.yml/runs?status=success&per_page=1")
-                    val nightlyJson = nightlyUrl.openStream().bufferedReader().use { it.readText() }
+                    val nightlyJson = fetchUrlTextWithTimeout(
+                        "https://api.github.com/repos/ArpanSahilLakra/Asl-music-v44568/actions/workflows/main.yml/runs?status=success&per_page=1"
+                    )
                     val nightlyData = JSONObject(nightlyJson)
                     val runs = nightlyData.optJSONArray("workflow_runs")
                     if (runs != null && runs.length() > 0) {
@@ -744,19 +791,9 @@ suspend fun checkForUpdate(
                 val currentIsBeta = currentVersion.startsWith("b")
                 val targetIsStable = targetTagName.startsWith("v")
 
-                val currentClean = currentVersion.removePrefix("b").removePrefix("v")
-                val targetClean = targetTagName.removePrefix("b").removePrefix("v")
-                val isDifferentVersion = currentClean != targetClean
-
                 var shouldShow = isNewer
-                if (!shouldShow && !betaEnabled) {
-
-                    if (currentIsBeta && targetIsStable) {
-                        shouldShow = true
-                    } else if (isDifferentVersion && targetIsStable) {
-
-                        shouldShow = true
-                    }
+                if (!shouldShow && !betaEnabled && currentIsBeta && targetIsStable) {
+                    shouldShow = true
                 }
 
                 if (shouldShow) {
@@ -767,9 +804,9 @@ suspend fun checkForUpdate(
                     var description: String? = null
                     var imageUrl: String? = null
                     try {
-                        val changelogUrl =
-                            URL("https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/$tagWithPrefix/changelog.json")
-                        val changelogJson = changelogUrl.openStream().bufferedReader().use { it.readText() }
+                        val changelogJson = fetchUrlTextWithTimeout(
+                            "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/$tagWithPrefix/changelog.json"
+                        )
                         val changelogData = JSONObject(changelogJson)
 
                         description = changelogData.optString("description").takeIf { it.isNotEmpty() }
@@ -802,11 +839,14 @@ suspend fun checkForUpdate(
                     for (j in 0 until assets.length()) {
                         val asset = assets.getJSONObject(j)
                         val assetName = asset.getString("name")
-                        if (assetName == "mochy.apk") {
+                        val isPreferredApk = assetName.equals("app-release.apk", ignoreCase = true) ||
+                            assetName.equals("mochy.apk", ignoreCase = true)
+                        val isAnyApk = assetName.endsWith(".apk", ignoreCase = true)
+                        if (isPreferredApk || (isAnyApk && apkDownloadUrl.isEmpty())) {
                             val apkSizeInBytes = asset.getLong("size")
                             apkSizeInMB = String.format("%.1f", apkSizeInBytes / (1024.0 * 1024.0))
                             apkDownloadUrl = asset.getString("browser_download_url")
-                            break
+                            if (isPreferredApk) break
                         }
                     }
 

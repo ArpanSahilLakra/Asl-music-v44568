@@ -84,6 +84,7 @@ constructor(
     @DownloadCache val downloadCache: SimpleCache,
     private val sourceModules: SourceModules,
     private val lyricsHelper: LyricsHelper,
+    private val remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository,
 ) {
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val downloadQuality by enumPreference(context, DownloadQualityKey, DownloadQuality.HIGH)
@@ -258,6 +259,7 @@ constructor(
                         download: Download,
                         finalException: Exception?,
                     ) {
+                        val previousState = downloads.value[download.request.id]?.state
                         downloads.update { map ->
                             map.toMutableMap().apply {
                                 set(download.request.id, download)
@@ -267,6 +269,9 @@ constructor(
                         scope.launch {
                             when (download.state) {
                                 Download.STATE_COMPLETED -> {
+                                    if (previousState != Download.STATE_COMPLETED) {
+                                        remoteConfigRepository.recordDownloadCompleted()
+                                    }
                                     database.updateDownloadedInfo(download.request.id, true, LocalDateTime.now())
                                     recordDownloadedLength(download)
                                     moduleDownloads.remove(download.request.id)

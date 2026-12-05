@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -90,14 +91,29 @@ fun CrossmixSettingsScreen(navController: NavController) {
     )
     val (testTools, _) = rememberPreference(CrossmixTestToolsKey, defaultValue = false)
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(com.mochyy.mochymusic.remote.RemoteConfigSnapshot()) })
+    val crossfadeAllowed = remoteSnapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE)
+
     // people upgrading from the old crossfade switch land on the equivalent manual mode, and a saved crossmix shows what really plays
-    val selectedMode = if (storedMode == CrossmixMode.OFF && crossfadeEnabled) {
+    val selectedMode = if (!crossfadeAllowed) {
+        CrossmixMode.OFF
+    } else if (storedMode == CrossmixMode.OFF && crossfadeEnabled) {
         CrossmixMode.MANUAL_CROSSFADE
     } else {
         storedMode.playable()
     }
 
     fun selectMode(mode: CrossmixMode) {
+        if (!crossfadeAllowed && mode != CrossmixMode.OFF) {
+            android.widget.Toast.makeText(
+                context,
+                remoteSnapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         onStoredModeChange(mode)
         onCrossfadeEnabledChange(mode != CrossmixMode.OFF)
         if (mode == CrossmixMode.AUTO_CROSSFADE) {
