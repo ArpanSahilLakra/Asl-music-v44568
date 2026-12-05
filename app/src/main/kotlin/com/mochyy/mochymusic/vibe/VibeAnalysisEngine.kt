@@ -126,8 +126,9 @@ class VibeAnalysisEngine @Inject constructor(
             }
         }
 
-        // 2. Direct BYOK AI via existing UnifiedAiClient
-        if (cfg.hasKey) {
+        // 2. Cloud AI via UnifiedAiClient (proxied through Supabase Edge Function)
+        val aiAvailable = com.mochyy.mochymusic.remote.SupabaseConfig.isConfigured || cfg.hasKey
+        if (aiAvailable) {
             try {
                 val aiProfile = analyzeWithByokAi(seed, languagePreference, genreFlexibility)
                 if (aiProfile != null) {
@@ -136,19 +137,19 @@ class VibeAnalysisEngine @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Timber.tag(TAG).w(e, "BYOK AI vibe analysis failed, using transparent deterministic fallback")
+                Timber.tag(TAG).w(e, "AI vibe analysis failed, using transparent deterministic fallback")
                 val fallback = buildDeterministicFallback(seed, languagePreference, genreFlexibility)
                 return@withContext VibeAnalysisResult(
                     profile = fallback,
-                    fallbackReason = "AI provider unavailable (${e.localizedMessage ?: "network/provider error"}). Showing deterministic metadata analysis.",
+                    fallbackReason = "${e.localizedMessage ?: "AI is temporarily unavailable"}. Showing deterministic metadata analysis.",
                 )
             }
         }
 
         // 3. Transparent deterministic fallback (never disguised as AI)
         val fallback = buildDeterministicFallback(seed, languagePreference, genreFlexibility)
-        val reason = if (!cfg.hasKey) {
-            "No personal AI key configured. Showing transparent metadata-based analysis (add an AI key in Settings for deep AI vibe profiling)."
+        val reason = if (!aiAvailable) {
+            "AI service is currently unavailable. Showing transparent metadata-based analysis."
         } else {
             "AI returned an invalid profile format. Showing deterministic metadata analysis."
         }

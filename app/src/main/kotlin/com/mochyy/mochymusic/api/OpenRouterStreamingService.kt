@@ -2,37 +2,24 @@
 
 package com.mochyy.mochymusic.api
 
+import com.mochyy.mochymusic.ai.AiErrorMapper
+import com.mochyy.mochymusic.ai.AiRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.util.concurrent.TimeUnit
-import kotlinx.serialization.json.*
 import timber.log.Timber
 
 object OpenRouterStreamingService {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-    private val JSON = "application/json; charset=utf-8".toMediaType()
-    private val json = Json { ignoreUnknownKeys = true }
 
     fun streamTranslation(
         text: String,
         targetLanguage: String,
-        apiKey: String,
-        baseUrl: String,
-        model: String,
+        apiKey: String = "",
+        baseUrl: String = "",
+        model: String = "",
         mode: String
     ): Flow<StreamChunk> = flow {
         if (text.isBlank()) {
@@ -43,7 +30,7 @@ object OpenRouterStreamingService {
         val lines = text.lines()
         val lineCount = lines.size
 
-        Timber.d("Starting streaming translation for $lineCount lines")
+        Timber.d("Starting proxied lyrics translation for $lineCount lines")
 
         try {
             val systemPrompt = """You are a precise lyrics translation assistant. Your output must ALWAYS be a valid JSON array of strings.
@@ -85,113 +72,20 @@ $text
 Output MUST be a JSON array with EXACTLY $lineCount strings."""
             }
 
-            val messages = JSONArray().apply {
-                put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-                put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", userPrompt)
-                })
-            }
+            val input = "$systemPrompt\n\n$userPrompt"
+            val fullContent = com.mochyy.mochymusic.ai.AiRepository.call("translation", input).getOrThrow()
+            emit(StreamChunk.Content(fullContent))
 
-            val jsonBody = JSONObject().apply {
-                if (model.isNotBlank()) {
-                    put("model", model)
-                }
-                put("messages", messages)
-                put("stream", true)
-                put("temperature", 0.3)
-                put("max_tokens", lineCount * 100)
-            }
-
-            val request = Request.Builder()
-                .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
-                .apply {
-                    if (apiKey.isNotBlank()) {
-                        addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                    }
-                }
-                .addHeader("Content-Type", "application/json")
-                .addHeader("HTTP-Referer", "https://github.com/realidkroo/Mochy-Music")
-                .addHeader("X-Title", "mochy")
-                .post(jsonBody.toString().toRequestBody(JSON))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                Timber.d("Got streaming response: ${response.code}")
-
-                if (!response.isSuccessful) {
-                    val errorMsg = try {
-                        JSONObject(response.body?.string() ?: "")
-                            .optJSONObject("error")?.optString("message")
-                            ?: "HTTP ${response.code}: ${response.message}"
-                    } catch (e: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
-                    }
-                    emit(StreamChunk.Error("Translation failed: $errorMsg"))
-                    return@flow
-                }
-
-                val reader = BufferedReader(InputStreamReader(response.body?.byteStream()))
-                var line: String?
-                val contentBuilder = StringBuilder()
-                var chunkCount = 0
-
-                while (reader.readLine().also { line = it } != null) {
-                    line?.let { currentLine ->
-                        if (currentLine.startsWith("data: ")) {
-                            val data = currentLine.substring(6)
-                            if (data == "[DONE]") {
-                                Timber.d("Streaming complete, received $chunkCount chunks")
-
-                                val fullContent = contentBuilder.toString()
-                                Timber.d("Full content length: ${fullContent.length}")
-                                val result = parseTranslationContent(fullContent, lineCount)
-                                result.onSuccess { translatedLines ->
-                                    Timber.d("Successfully parsed ${translatedLines.size} lines")
-                                    emit(StreamChunk.Complete(translatedLines))
-                                }.onFailure { error ->
-                                    Timber.e(error, "Failed to parse translation")
-                                    emit(StreamChunk.Error(error.message ?: "Parsing failed"))
-                                }
-                                return@flow
-                            }
-
-                            try {
-                                val jsonObject = json.parseToJsonElement(data).jsonObject
-                                val choices = jsonObject["choices"]?.jsonArray
-                                val delta = choices?.get(0)?.jsonObject?.get("delta")?.jsonObject
-                                val content = delta?.get("content")?.jsonPrimitive?.content
-
-                                content?.let { chunk ->
-                                    contentBuilder.append(chunk)
-                                    chunkCount++
-                                    emit(StreamChunk.Content(chunk))
-                                }
-                            } catch (e: Exception) {
-
-                                Timber.v("Ignored malformed chunk: ${e.message}")
-                            }
-                        }
-                    }
-                }
-
-                if (contentBuilder.isNotEmpty()) {
-                    Timber.w("Stream ended without [DONE] marker, attempting to parse content")
-                    val fullContent = contentBuilder.toString()
-                    val result = parseTranslationContent(fullContent, lineCount)
-                    result.onSuccess { translatedLines ->
-                        emit(StreamChunk.Complete(translatedLines))
-                    }.onFailure { error ->
-                        emit(StreamChunk.Error(error.message ?: "Parsing failed"))
-                    }
-                }
+            val result = parseTranslationContent(fullContent, lineCount)
+            result.onSuccess { translatedLines ->
+                emit(StreamChunk.Complete(translatedLines))
+            }.onFailure { error ->
+                Timber.e(error, "Failed to parse translation")
+                emit(StreamChunk.Error("Could not read translated lyrics. Please try again."))
             }
         } catch (e: Exception) {
-            Timber.e(e, "Streaming error")
-            emit(StreamChunk.Error(e.message ?: "Unknown error"))
+            Timber.e(e, "Proxied translation error")
+            emit(StreamChunk.Error(AiErrorMapper.toFriendlyMessage(e)))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -202,14 +96,12 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
             val jsonArray = JSONArray(content.trim())
             translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
         } catch (e: Exception) {
-
-            var cleanedContent = content.replace("```json", "").replace("```", "").trim()
+            val cleanedContent = content.replace("```json", "").replace("```", "").trim()
 
             try {
                 val jsonArray = JSONArray(cleanedContent)
                 translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
             } catch (e2: Exception) {
-
                 val startIdx = cleanedContent.indexOf('[')
                 val endIdx = cleanedContent.lastIndexOf(']')
 
@@ -219,7 +111,6 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                         val jsonArray = JSONArray(jsonString)
                         translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
                     } catch (e3: Exception) {
-
                         translatedLines = cleanedContent.lines()
                             .filter { it.trim().isNotEmpty() }
                             .map { it.trim().removeSurrounding("\"").removeSurrounding("'") }

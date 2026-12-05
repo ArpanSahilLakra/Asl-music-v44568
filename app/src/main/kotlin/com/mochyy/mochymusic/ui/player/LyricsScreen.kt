@@ -101,9 +101,6 @@ import com.mochyy.mochymusic.constants.AiProviderKey
 import com.mochyy.mochymusic.constants.DeeplApiKey
 import com.mochyy.mochymusic.constants.DeeplFormalityKey
 import com.mochyy.mochymusic.constants.LyricsHighBloomKey
-import com.mochyy.mochymusic.constants.OpenRouterApiKey
-import com.mochyy.mochymusic.constants.OpenRouterBaseUrlKey
-import com.mochyy.mochymusic.constants.OpenRouterModelKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeBelarusianKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeBulgarianKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeChineseKey

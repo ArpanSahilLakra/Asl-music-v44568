@@ -55,52 +55,28 @@ class UnifiedAiClient @Inject constructor(
         audioWavBytes: ByteArray? = null,
         overrideConfig: AiUserConfig? = null,
     ): String = withContext(Dispatchers.IO) {
-        val cfg = validateConfig(overrideConfig ?: keyStore.currentConfig())
-        val imageBase64 = imageBitmap?.let(::encodeBitmapJpeg)
-        val audioBase64 = audioWavBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+        val input = buildString {
+            if (!systemInstruction.isNullOrBlank()) {
+                appendLine("System: $systemInstruction")
+            }
+            if (history.isNotEmpty()) {
+                history.takeLast(10).forEach { (role, text) ->
+                    appendLine("$role: $text")
+                }
+            }
+            if (audioWavBytes != null) {
+                appendLine("(Note: Audio clip pitch contour and hints are analyzed.)")
+            }
+            append(prompt)
+        }
 
-        val raw = if (cfg.useBackendProxy && cfg.backendProxyUrl.isNotBlank()) {
-            callViaBackendProxy(
-                cfg = cfg,
-                prompt = prompt,
-                systemInstruction = systemInstruction,
-                history = history,
-                expectJson = expectJson,
-                temperature = temperature,
-                imageBase64 = imageBase64,
-                audioBase64 = audioBase64,
-            )
+        val raw = if (imageBitmap != null) {
+            AiRepository.label(imageBitmap).getOrElse {
+                AiRepository.call("label", input).getOrThrow()
+            }
         } else {
-            when (cfg.provider) {
-                AiProvider.GEMINI -> callGeminiDirect(
-                    cfg = cfg,
-                    prompt = prompt,
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    expectJson = expectJson,
-                    temperature = temperature,
-                    imageBase64 = imageBase64,
-                    audioBase64 = audioBase64,
-                )
-                AiProvider.ANTHROPIC -> callAnthropicDirect(
-                    cfg = cfg,
-                    prompt = prompt,
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    temperature = temperature,
-                    imageBase64 = imageBase64,
-                    audioIncluded = audioBase64 != null,
-                )
-                else -> callOpenAiCompatibleDirect(
-                    cfg = cfg,
-                    prompt = prompt,
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    expectJson = expectJson,
-                    temperature = temperature,
-                    imageBase64 = imageBase64,
-                    audioIncluded = audioBase64 != null,
-                )
+            AiRepository.chat(input).getOrElse {
+                AiRepository.call("chat", input).getOrThrow()
             }
         }
 
@@ -117,53 +93,30 @@ class UnifiedAiClient @Inject constructor(
         history: List<Pair<String, String>>,
         temperature: Float = 0.65f,
     ): Flow<String> = flow {
-        val cfg = validateConfig(keyStore.currentConfig())
-        if (!cfg.useBackendProxy && cfg.provider != AiProvider.GEMINI && cfg.provider != AiProvider.ANTHROPIC) {
-            // Stream SSE tokens for OpenAI-compatible providers
-            streamOpenAiCompatible(cfg, prompt, systemInstruction, history, temperature) { accumulated ->
-                emit(accumulated)
-            }
-        } else {
-            val fullReply = generateText(
-                prompt = prompt,
-                systemInstruction = systemInstruction,
-                history = history,
-                expectJson = false,
-                temperature = temperature,
-                overrideConfig = cfg,
-            )
-            emit(fullReply)
-        }
+        val fullReply = generateText(
+            prompt = prompt,
+            systemInstruction = systemInstruction,
+            history = history,
+            expectJson = false,
+            temperature = temperature,
+        )
+        emit(fullReply)
     }.flowOn(Dispatchers.IO)
 
     suspend fun testConnection(config: AiUserConfig): AiConnectionTestResult = withContext(Dispatchers.IO) {
-        try {
-            val validated = validateConfig(config)
-            if (validated.useBackendProxy && validated.backendProxyUrl.isNotBlank()) {
-                testViaBackendProxy(validated)
-            } else {
-                val reply = generateText(
-                    prompt = "Reply with the single word OK.",
-                    systemInstruction = "Respond briefly.",
-                    expectJson = false,
-                    temperature = 0.0f,
-                    overrideConfig = validated,
+        AiRepository.chat("Reply with OK.")
+            .map { reply ->
+                AiConnectionTestResult(
+                    success = reply.isNotBlank(),
+                    message = if (reply.isNotBlank()) "Connected to ASL Cloud AI." else "Connected, but received an empty response.",
                 )
-                if (reply.isNotBlank()) {
-                    AiConnectionTestResult(
-                        success = true,
-                        message = "Connected to ${validated.provider.displayName} (${validated.resolvedModel()}).",
-                    )
-                } else {
-                    AiConnectionTestResult(false, "Connected, but received an empty response.")
-                }
             }
-        } catch (e: Throwable) {
-            AiConnectionTestResult(
-                success = false,
-                message = AiErrorMapper.toFriendlyMessage(e),
-            )
-        }
+            .getOrElse { e ->
+                AiConnectionTestResult(
+                    success = false,
+                    message = AiErrorMapper.toFriendlyMessage(e),
+                )
+            }
     }
 
     internal fun validateConfig(cfg: AiUserConfig): AiUserConfig {
@@ -599,9 +552,6 @@ class UnifiedAiClient @Inject constructor(
             .addHeader("Authorization", "Bearer ${cfg.apiKey.trim()}")
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
-        if (cfg.provider == AiProvider.OPENROUTER) {
-            builder.addHeader("X-Title", "ASL Beats")
-        }
         return builder.build()
     }
 

@@ -149,7 +149,7 @@ class GeminiMusicAiRepository @Inject constructor(
     private val aiClient: UnifiedAiClient,
     private val keyStore: AiKeyStore,
 ) {
-    fun hasApiKey(): Boolean = keyStore.hasConfiguredKey()
+    fun hasApiKey(): Boolean = com.mochyy.mochymusic.remote.SupabaseConfig.isConfigured || keyStore.hasConfiguredKey()
 
     private val assistantSystemPrompt = """
         You are ASL Beats AI, an expert music companion, audio engineer, and DJ built directly into the ASL Beats Android music player.

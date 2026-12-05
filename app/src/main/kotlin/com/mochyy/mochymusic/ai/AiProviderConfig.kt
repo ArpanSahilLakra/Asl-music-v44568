@@ -1,8 +1,9 @@
 package com.mochyy.mochymusic.ai
 
 /**
- * Supported BYOK AI providers in ASL Beats.
- * Users configure their own API key in Settings -> AI & API Keys; the app ships with zero shared AI keys.
+ * Supported AI providers in ASL Beats.
+ * By default, all AI requests are proxied securely through the Supabase Edge Function
+ * `openrouter-proxy` using Supabase Anonymous Auth (no OpenRouter API key on the client).
  */
 enum class AiProvider(
     val id: String,
@@ -47,11 +48,11 @@ enum class AiProvider(
     ),
     OPENROUTER(
         id = "openrouter",
-        displayName = "OpenRouter",
-        defaultModel = "google/gemini-2.0-flash-001",
-        suggestedModels = listOf("google/gemini-2.0-flash-001", "openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"),
-        defaultBaseUrl = "https://openrouter.ai/api/v1",
-        keyHint = "sk-or-...",
+        displayName = "ASL Cloud AI",
+        defaultModel = "",
+        suggestedModels = emptyList(),
+        defaultBaseUrl = "",
+        keyHint = "Managed on server",
     ),
     DEEPSEEK(
         id = "deepseek",
@@ -90,14 +91,14 @@ enum class AiProvider(
     companion object {
         fun fromId(id: String?): AiProvider =
             entries.firstOrNull { it.id.equals(id, ignoreCase = true) || it.name.equals(id, ignoreCase = true) }
-                ?: GEMINI
+                ?: OPENROUTER
     }
 }
 
 data class AiUserConfig(
-    val provider: AiProvider = AiProvider.GEMINI,
+    val provider: AiProvider = AiProvider.OPENROUTER,
     val apiKey: String = "",
-    val model: String = AiProvider.GEMINI.defaultModel,
+    val model: String = "",
     val customBaseUrl: String = "",
     val useBackendProxy: Boolean = false,
     val backendProxyUrl: String = "",

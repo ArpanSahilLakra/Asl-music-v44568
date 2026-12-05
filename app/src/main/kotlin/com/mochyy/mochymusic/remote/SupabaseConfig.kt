@@ -12,8 +12,8 @@ import com.mochyy.mochymusic.BuildConfig
  * or by replacing the placeholders below directly.
  */
 object SupabaseConfig {
-    private const val PLACEHOLDER_URL = "https://YOUR_PROJECT_ID.supabase.co"
-    private const val PLACEHOLDER_PUBLISHABLE_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
+    private const val PLACEHOLDER_URL = "https://hqvoacamtndljfuumwkd.supabase.co"
+    private const val PLACEHOLDER_PUBLISHABLE_KEY = "sb_publishable_FLU5Ip4KMTxV0EZfUznZcA_uJ-eTZi3"
 
     /**
      * Public privacy policy URL opened from the first-launch privacy dialog and Settings.

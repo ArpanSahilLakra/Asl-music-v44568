@@ -1336,31 +1336,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // App-launch BYOK AI API Key popup when no personal key is saved yet
-                    val aiConfig by aiKeyStore.config.collectAsState()
-                    var dismissedLaunchAiGate by remember { mutableStateOf(false) }
-                    val setupVisible = !setupCompleted || !onboardedHere || forceShowSetup
-                    val showLaunchAiGate = launchIntro.done &&
-                        !setupVisible &&
-                        !aiConfig.hasKey &&
-                        !dismissedLaunchAiGate &&
-                        navBackStackEntry?.destination?.route != com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS
-
-                    if (showLaunchAiGate) {
-                        com.mochyy.mochymusic.ui.screens.ai.AiKeyRequiredDialog(
-                            onOpenSettings = {
-                                dismissedLaunchAiGate = true
-                                navController.navigate(com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onDismiss = {
-                                dismissedLaunchAiGate = true
-                            },
-                            dismissLabel = "Continue without AI",
-                        )
-                    }
-
                     val remoteSnapshot by remoteConfigRepository.snapshot.collectAsState()
                     val remoteUserState by remoteConfigRepository.userState.collectAsState()
                     val privacyAccepted by remoteConfigRepository.privacyConsentAccepted.collectAsState()

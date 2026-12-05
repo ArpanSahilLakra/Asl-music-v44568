@@ -543,29 +543,15 @@ fun PlayerActionMenu(
         )
     }
     if (showAiSongInsights) {
-        val aiKeyStore = com.mochyy.mochymusic.ui.screens.ai.LocalAiKeyStore.current
-        val hasAiKey = aiKeyStore?.hasConfiguredKey() ?: false
-        if (!hasAiKey) {
-            com.mochyy.mochymusic.ui.screens.ai.AiKeyRequiredDialog(
-                onOpenSettings = {
-                    showAiSongInsights = false
+        com.mochyy.mochymusic.ui.player.AiSongExplanationSheet(
+            onDismiss = { showAiSongInsights = false },
+            onOpenSavedPassages = onOpenRoute?.let { openRoute ->
+                {
                     onDismiss()
-                    onOpenRoute?.invoke(com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS)
-                },
-                onDismiss = { showAiSongInsights = false },
-                dismissLabel = "Later",
-            )
-        } else {
-            com.mochyy.mochymusic.ui.player.AiSongExplanationSheet(
-                onDismiss = { showAiSongInsights = false },
-                onOpenSavedPassages = onOpenRoute?.let { openRoute ->
-                    {
-                        onDismiss()
-                        openRoute("saved_lyrics")
-                    }
-                },
-            )
-        }
+                    openRoute("saved_lyrics")
+                }
+            },
+        )
     }
     }
 }

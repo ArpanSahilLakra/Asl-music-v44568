@@ -21,9 +21,6 @@ import com.mochyy.mochymusic.constants.LyricsRomanizePunjabiKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeRussianKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeSerbianKey
 import com.mochyy.mochymusic.constants.LyricsRomanizeUkrainianKey
-import com.mochyy.mochymusic.constants.OpenRouterApiKey
-import com.mochyy.mochymusic.constants.OpenRouterBaseUrlKey
-import com.mochyy.mochymusic.constants.OpenRouterModelKey
 import com.mochyy.mochymusic.constants.TranslateLanguageKey
 import com.mochyy.mochymusic.constants.TranslateLyricsKey
 import com.mochyy.mochymusic.constants.TranslateModeKey
@@ -159,16 +156,13 @@ fun LyricsReadings(
     val translationOn by LyricsTranslationHelper.translationOn.collectAsState()
 
     val (aiProvider) = rememberPreference(AiProviderKey, defaultValue = "OpenRouter")
-    val (openRouterKey) = rememberPreference(OpenRouterApiKey, defaultValue = "")
-    val (openRouterBaseUrl) = rememberPreference(
-        OpenRouterBaseUrlKey,
-        defaultValue = "https://openrouter.ai/api/v1",
-    )
-    val (openRouterModel) = rememberPreference(OpenRouterModelKey, defaultValue = "")
     val (deeplKey) = rememberPreference(DeeplApiKey, defaultValue = "")
     val (deeplFormality) = rememberPreference(DeeplFormalityKey, defaultValue = "default")
     val (youtubeTranslations) = rememberPreference(YouTubeCaptionTranslationKey, defaultValue = true)
     val playerConnection = com.mochyy.mochymusic.LocalPlayerConnection.current
+
+    val useSupabaseProxy = com.mochyy.mochymusic.remote.SupabaseConfig.isConfigured
+    val effectiveAiProvider = if (aiProvider == "DeepL" && deeplKey.isNotBlank()) "DeepL" else "OpenRouter"
 
     LaunchedEffect(songId, translateSessionWide) {
         LyricsTranslationHelper.onSongChanged(songId, translateSessionWide)
@@ -180,7 +174,7 @@ fun LyricsReadings(
 
     LaunchedEffect(
         lines, translationOn, translateLanguage, translateSourceLanguage, translateMode,
-        aiProvider, openRouterKey, deeplKey, youtubeTranslations,
+        effectiveAiProvider, useSupabaseProxy, deeplKey, youtubeTranslations,
     ) {
         if (lines.isEmpty()) return@LaunchedEffect
         if (!translationOn) {
@@ -211,7 +205,7 @@ fun LyricsReadings(
         if (LyricsTranslationHelper.loadTranslationsFromDatabase(
                 lyrics = lines,
                 lyricsEntity = latestLyricsEntity,
-                targetLanguage = if (hasAiKeyFor(aiProvider, openRouterKey, deeplKey)) {
+                targetLanguage = if (hasAiKeyFor(effectiveAiProvider, useSupabaseProxy, deeplKey)) {
                     target
                 } else {
                     LyricsTranslationHelper.languageTag(translateSourceLanguage, target)
@@ -220,10 +214,7 @@ fun LyricsReadings(
             )
         ) return@LaunchedEffect
 
-        // Google Translate needs no account, so it is used whenever the chosen AI provider has no
-        // key. (This used to check for ANY key, so DeepL picked with only an OpenRouter key saved
-        // went to DeepL and failed with "API key required".)
-        if (!hasAiKeyFor(aiProvider, openRouterKey, deeplKey)) {
+        if (!hasAiKeyFor(effectiveAiProvider, useSupabaseProxy, deeplKey)) {
             LyricsTranslationHelper.translateWithGoogle(
                 lyrics = lines,
                 targetLanguage = target,
@@ -237,13 +228,13 @@ fun LyricsReadings(
             LyricsTranslationHelper.translateLyrics(
                 lyrics = lines,
                 targetLanguage = target,
-                apiKey = openRouterKey,
-                baseUrl = openRouterBaseUrl,
-                model = openRouterModel,
+                apiKey = "",
+                baseUrl = "",
+                model = "",
                 mode = translateMode,
                 scope = this,
                 context = context,
-                provider = aiProvider,
+                provider = effectiveAiProvider,
                 deeplApiKey = deeplKey,
                 deeplFormality = deeplFormality,
                 songId = songId.orEmpty(),
@@ -259,5 +250,5 @@ fun LyricsReadings(
     }
 }
 
-internal fun hasAiKeyFor(provider: String, openRouterKey: String, deeplKey: String): Boolean =
-    if (provider == "DeepL") deeplKey.isNotBlank() else openRouterKey.isNotBlank()
+internal fun hasAiKeyFor(provider: String, supabaseProxyConfigured: Boolean, deeplKey: String): Boolean =
+    if (provider == "DeepL") deeplKey.isNotBlank() else supabaseProxyConfigured

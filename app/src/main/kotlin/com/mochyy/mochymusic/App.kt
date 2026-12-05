@@ -82,6 +82,9 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         PreferencesCache.start(this, applicationScope)
+        applicationScope.launch(Dispatchers.IO) {
+            runCatching { com.mochyy.mochymusic.ai.AiRepository.ensureSignedIn() }
+        }
         com.mochyy.mochymusic.utils.NotRecommended.init(this)
 
         applicationScope.launch(Dispatchers.IO) {

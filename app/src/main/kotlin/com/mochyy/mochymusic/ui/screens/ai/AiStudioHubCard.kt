@@ -53,11 +53,8 @@ fun AiStudioHomeShelf(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val aiKeyStore = LocalAiKeyStore.current
-    val aiConfig by (aiKeyStore?.config?.collectAsState() ?: remember { mutableStateOf(null) })
     val remoteRepo = LocalRemoteConfigRepository.current
     val remoteSnapshot by (remoteRepo?.snapshot?.collectAsState() ?: remember { mutableStateOf(RemoteConfigSnapshot()) })
-    var showKeyRequiredDialog by remember { mutableStateOf(false) }
 
     fun checkFeatureEnabled(flagKey: String): Boolean {
         if (remoteSnapshot.isFeatureEnabled(flagKey)) return true
@@ -66,25 +63,7 @@ fun AiStudioHomeShelf(
     }
 
     fun openAiRoute(route: String) {
-        val hasKey = aiConfig?.hasKey ?: aiKeyStore?.hasConfiguredKey() ?: false
-        if (hasKey) {
-            navController.navigate(route)
-        } else {
-            showKeyRequiredDialog = true
-        }
-    }
-
-    if (showKeyRequiredDialog) {
-        AiKeyRequiredDialog(
-            onOpenSettings = {
-                showKeyRequiredDialog = false
-                navController.navigate(ROUTE_AI_API_KEYS_SETTINGS) {
-                    launchSingleTop = true
-                }
-            },
-            onDismiss = { showKeyRequiredDialog = false },
-            dismissLabel = "Later",
-        )
+        navController.navigate(route)
     }
 
     Column(

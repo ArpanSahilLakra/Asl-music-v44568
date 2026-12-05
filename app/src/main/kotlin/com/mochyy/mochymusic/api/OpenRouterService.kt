@@ -2,31 +2,21 @@
 
 package com.mochyy.mochymusic.api
 
+import com.mochyy.mochymusic.ai.AiErrorMapper
+import com.mochyy.mochymusic.ai.AiRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-import java.util.concurrent.TimeUnit
-
 object OpenRouterService {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-    private val JSON = "application/json; charset=utf-8".toMediaType()
 
     suspend fun translate(
         text: String,
         targetLanguage: String,
-        apiKey: String,
-        baseUrl: String,
-        model: String,
+        apiKey: String = "",
+        baseUrl: String = "",
+        model: String = "",
         mode: String,
         maxRetries: Int = 3,
         sourceLanguage: String? = null
@@ -42,7 +32,6 @@ object OpenRouterService {
 
         while (currentAttempt < maxRetries) {
             try {
-
                 val systemPrompt = """You are a precise lyrics translation assistant. Your output must ALWAYS be a valid JSON array of strings.
 
 CRITICAL RULES:
@@ -112,130 +101,61 @@ $text
 Output MUST be a JSON array with EXACTLY $lineCount strings."""
                 }
 
-                val messages = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
-                }
+                val input = "$systemPrompt\n\n$userPrompt"
+                var content = com.mochyy.mochymusic.ai.AiRepository.call("translation", input).getOrThrow().trim()
 
-                val jsonBody = JSONObject().apply {
-                    if (model.isNotBlank()) {
-                        put("model", model)
-                    }
-                    put("messages", messages)
-                    put("temperature", 0.3)
-                    put("max_tokens", lineCount * 100)
-                }
+                if (content.isNotBlank()) {
+                    var translatedLines: List<String>? = null
 
-                val request = Request.Builder()
-                    .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
-                    .apply {
-                        if (apiKey.isNotBlank()) {
-                            addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                        }
-                    }
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("HTTP-Referer", "https://github.com/realidkroo/Mochy-Music")
-                    .addHeader("X-Title", "mochy")
-                    .post(jsonBody.toString().toRequestBody(JSON))
-                    .build()
-
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string()
-
-                if (!response.isSuccessful) {
-
-                    if (response.code >= 500) {
-                        currentAttempt++
-                        kotlinx.coroutines.delay(1000L * currentAttempt)
-                        continue
-                    }
-
-                    val errorMsg = try {
-                        JSONObject(responseBody ?: "").optJSONObject("error")?.optString("message")
-                            ?: "HTTP ${response.code}: ${response.message}"
+                    try {
+                        val jsonArray = JSONArray(content)
+                        translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
                     } catch (e: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
-                    }
-                    return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
-                }
-
-                if (responseBody == null) {
-                    currentAttempt++
-                    continue
-                }
-
-                val jsonResponse = JSONObject(responseBody)
-                val choices = jsonResponse.optJSONArray("choices")
-                if (choices != null && choices.length() > 0) {
-                    val message = choices.getJSONObject(0).optJSONObject("message")
-                    var content = message?.optString("content")?.trim()
-
-                    if (!content.isNullOrBlank()) {
-
-                        var translatedLines: List<String>? = null
+                        content = content.replace("```json", "").replace("```", "").trim()
 
                         try {
                             val jsonArray = JSONArray(content)
                             translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
-                        } catch (e: Exception) {
+                        } catch (e2: Exception) {
+                            val startIdx = content.indexOf('[')
+                            val endIdx = content.lastIndexOf(']')
 
-                            content = content.replace("```json", "").replace("```", "").trim()
-
-                            try {
-                                val jsonArray = JSONArray(content)
-                                translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
-                            } catch (e2: Exception) {
-
-                                val startIdx = content.indexOf('[')
-                                val endIdx = content.lastIndexOf(']')
-
-                                if (startIdx != -1 && endIdx != -1 && endIdx > startIdx) {
-                                    val jsonString = content.substring(startIdx, endIdx + 1)
-                                    try {
-                                        val jsonArray = JSONArray(jsonString)
-                                        translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
-                                    } catch (e3: Exception) {
-
-                                        translatedLines = content.lines()
-                                            .filter { it.trim().isNotEmpty() }
-                                            .map { it.trim().removeSurrounding("\"").removeSurrounding("'") }
-                                    }
+                            if (startIdx != -1 && endIdx != -1 && endIdx > startIdx) {
+                                val jsonString = content.substring(startIdx, endIdx + 1)
+                                try {
+                                    val jsonArray = JSONArray(jsonString)
+                                    translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
+                                } catch (e3: Exception) {
+                                    translatedLines = content.lines()
+                                        .filter { it.trim().isNotEmpty() }
+                                        .map { it.trim().removeSurrounding("\"").removeSurrounding("'") }
                                 }
                             }
                         }
+                    }
 
-                        if (translatedLines != null) {
-
-                            if (translatedLines.size == lineCount) {
-                                return@withContext Result.success(translatedLines)
-                            } else if (translatedLines.size > lineCount) {
-
-                                return@withContext Result.success(translatedLines.take(lineCount))
-                            } else {
-
+                    if (translatedLines != null) {
+                        return@withContext when {
+                            translatedLines.size == lineCount -> Result.success(translatedLines)
+                            translatedLines.size > lineCount -> Result.success(translatedLines.take(lineCount))
+                            else -> {
                                 val paddedLines = translatedLines.toMutableList()
                                 while (paddedLines.size < lineCount) {
                                     paddedLines.add("")
                                 }
-                                return@withContext Result.success(paddedLines)
+                                Result.success(paddedLines)
                             }
                         }
                     }
                 }
             } catch (e: Exception) {
                 if (currentAttempt == maxRetries - 1) {
-                    return@withContext Result.failure(e)
+                    return@withContext Result.failure(Exception(AiErrorMapper.toFriendlyMessage(e), e))
                 }
             }
             currentAttempt++
             kotlinx.coroutines.delay(1000L * currentAttempt)
         }
-        return@withContext Result.failure(Exception("Max retries exceeded"))
+        return@withContext Result.failure(Exception("Could not translate lyrics right now. Please try again."))
     }
 }

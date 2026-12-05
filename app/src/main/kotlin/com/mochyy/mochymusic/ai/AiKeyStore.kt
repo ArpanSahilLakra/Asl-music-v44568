@@ -85,7 +85,7 @@ class AiKeyStore @Inject constructor(
     }
 
     private fun loadConfig(): AiUserConfig {
-        val provider = AiProvider.fromId(prefs.getString(KEY_PROVIDER, AiProvider.GEMINI.id))
+        val provider = AiProvider.fromId(prefs.getString(KEY_PROVIDER, AiProvider.OPENROUTER.id))
         val encrypted = prefs.getString(KEY_API_KEY_ENC, "").orEmpty()
         val decryptedKey = if (encrypted.isNotBlank()) {
             runCatching { cipherBridge.decrypt(encrypted) }.getOrDefault("")
