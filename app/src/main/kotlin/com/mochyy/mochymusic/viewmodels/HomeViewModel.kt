@@ -1194,30 +1194,11 @@ class HomeViewModel @Inject constructor(
     private var listening: Job? = null
     private var listeningTo: PlayerConnection? = null
 
-    /** follows the player to tell skips from songs played through; see [ListeningSignals] */
+    /** Skip tracking moved to MusicService to capture background playback without duplicate counting */
     fun attachPlayer(connection: PlayerConnection) {
         if (listeningTo === connection) return
         listeningTo = connection
         listening?.cancel()
-        listening = viewModelScope.launch {
-            var current: MediaMetadata? = null
-            var playedMs = 0L
-            var playingSince = -1L
-            combine(connection.mediaMetadata, connection.isEffectivelyPlaying) { metadata, playing -> metadata to playing }
-                .collect { (metadata, playing) ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (playingSince >= 0) {
-                        playedMs += now - playingSince
-                        playingSince = -1L
-                    }
-                    if (metadata?.id != current?.id) {
-                        current?.let { signals.onTrackLeft(it, playedMs) }
-                        current = metadata
-                        playedMs = 0L
-                    }
-                    if (playing && metadata != null) playingSince = now
-                }
-        }
     }
 
     private suspend fun loadAccountPlaylists() {

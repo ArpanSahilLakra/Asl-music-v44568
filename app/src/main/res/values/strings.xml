@@ -434,4 +434,24 @@
     <string name="update_failed_title">Update Failed</string>
     <string name="update_open_url_error">Unable to open the download link. Please try again later.</string>
     <string name="update_ok">OK</string>
+    <string name="find_this_vibe">Find This Vibe</string>
+    <string name="find_this_vibe_desc">Discover songs with the same emotional atmosphere and energy</string>
+    <string name="living_lock_screen">Living Lock Screen</string>
+    <string name="living_lock_screen_desc">Dynamic music-reactive live wallpaper powered by ASL Beats</string>
+    <string name="living_wallpaper_service_label">ASL Beats Living Lock Screen</string>
+    <string name="living_wallpaper_service_desc">AMOLED music-reactive live wallpaper that responds to your active track and Vibe Profile.</string>
+    <string name="living_wallpaper_compatibility_notice">Android live wallpaper support on the lock screen varies by device manufacturer and Android version. Some OEMs only apply live wallpapers to the Home screen or apply the same wallpaper to both Home and Lock screens. Tap Preview &amp; Apply to use your system wallpaper chooser.</string>
+    <string name="use_vibe_as_wallpaper">Use This Vibe as Wallpaper</string>
+    <string name="find_this_vibe_title">Find This Vibe</string>
+    <string name="find_this_vibe_subtitle">Emotion, atmosphere &amp; energy discovery</string>
+    <string name="living_lock_screen_title">Living Lock Screen</string>
+    <string name="living_lock_screen_subtitle">Music-reactive AMOLED live wallpaper</string>
+    <string name="living_wallpaper_preview_apply">Preview &amp; Apply Live Wallpaper</string>
+    <string name="living_wallpaper_reset">Reset Wallpaper Settings</string>
+    <string name="vibe_edit_dialog_title">Edit Vibe Profile</string>
+    <string name="vibe_discover_more">Discover More</string>
+    <string name="vibe_use_as_wallpaper">Use This Vibe as Wallpaper</string>
+    <string name="vibe_generate_playlist">Generate Playlist</string>
+    <string name="vibe_save">Save Vibe</string>
+    <string name="vibe_refresh">Refresh</string>
 </resources>

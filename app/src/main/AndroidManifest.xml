@@ -1070,6 +1070,20 @@
             </intent-filter>
         </service>
 
+        <!-- Living Lock Screen Android Live Wallpaper Service -->
+        <service
+            android:name=".wallpaper.LivingWallpaperService"
+            android:exported="true"
+            android:label="@string/living_wallpaper_service_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/living_wallpaper" />
+        </service>
+
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"
             android:exported="true">

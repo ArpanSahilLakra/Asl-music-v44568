@@ -146,6 +146,8 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
         silenced = false
         targetDelayMs = 0.0
         currentBeat = Float.NaN
+        inputEnded = false
+        idle = true
     }
 
     /** from the sink: the timestamp of the buffer about to be processed */
@@ -188,6 +190,7 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
+        inputEnded = false
         val output = replaceOutputBuffer(size)
         val frames = size / (channels * 2)
 
@@ -203,7 +206,10 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
             output.put(inputBuffer)
             output.flip()
             mediaFrame += frames
-            if (active == null) idle = true
+            if (active == null) {
+                idle = true
+                silenced = false
+            }
             return
         }
 

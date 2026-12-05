@@ -10,6 +10,7 @@ from fastapi.responses import PlainTextResponse
 from ytmusicapi import YTMusic
 
 from ai_proxy import router as ai_proxy_router
+from vibe_api import configure_ytmusic_provider, router as vibe_router
 from database import DiscoverySqlDatabase
 from models import (
     AlbumDetailResponse,
@@ -49,6 +50,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(ai_proxy_router)
+app.include_router(vibe_router)
 
 _default_ytmusic: Optional[YTMusic] = None
 _default_db: Optional[DiscoverySqlDatabase] = None
@@ -60,6 +62,9 @@ def get_ytmusic_client() -> Any:
         # Unauthenticated public catalogue mode — no cookies or OAuth required
         _default_ytmusic = YTMusic()
     return _default_ytmusic
+
+
+configure_ytmusic_provider(get_ytmusic_client)
 
 
 def get_sql_db() -> DiscoverySqlDatabase:

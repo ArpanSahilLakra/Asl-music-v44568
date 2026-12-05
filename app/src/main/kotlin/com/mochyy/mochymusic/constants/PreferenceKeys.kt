@@ -1338,3 +1338,24 @@ val AslPulseSyncPauseScreenOffKey = booleanPreferencesKey("aslPulseSyncPauseScre
 // One-time cleanup flag for deprecated notification channels (App.kt)
 val LegacyChannelsCleanedKey = booleanPreferencesKey("legacyChannelsCleaned")
 
+// Living Lock Screen Wallpaper settings keys
+val LivingWallpaperEnabledKey = booleanPreferencesKey("livingWallpaperEnabled")
+val LivingWallpaperModeKey = stringPreferencesKey("livingWallpaperMode")
+val LivingWallpaperFollowSourceKey = stringPreferencesKey("livingWallpaperFollowSource")
+val LivingWallpaperFixedThemeIdKey = stringPreferencesKey("livingWallpaperFixedThemeId")
+val LivingWallpaperDynamicArtworkKey = booleanPreferencesKey("livingWallpaperDynamicArtwork")
+val LivingWallpaperBeatReactionKey = booleanPreferencesKey("livingWallpaperBeatReaction")
+val LivingWallpaperParticleIntensityKey = floatPreferencesKey("livingWallpaperParticleIntensity")
+val LivingWallpaperAnimationSpeedKey = floatPreferencesKey("livingWallpaperAnimationSpeed")
+val LivingWallpaperBrightnessKey = floatPreferencesKey("livingWallpaperBrightness")
+val LivingWallpaperAmoledBlackKey = booleanPreferencesKey("livingWallpaperAmoledBlack")
+val LivingWallpaperBatterySaverKey = booleanPreferencesKey("livingWallpaperBatterySaver")
+val LivingWallpaperReducedMotionKey = booleanPreferencesKey("livingWallpaperReducedMotion")
+val LivingWallpaperFpsLimitKey = intPreferencesKey("livingWallpaperFpsLimit")
+val LivingWallpaperAutoThemeKey = booleanPreferencesKey("livingWallpaperAutoTheme")
+val LivingWallpaperActiveVibeJsonKey = stringPreferencesKey("livingWallpaperActiveVibeJson")
+
+// Saved Find This Vibe profiles JSON store
+val SavedVibeProfilesJsonKey = stringPreferencesKey("savedVibeProfilesJson")
+
+

@@ -1,6 +1,6 @@
 {
-  "versionCode": 75,
-  "versionName": "1.3",
-  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.3/app-release.apk",
-  "releaseNotes": "Naya update 1.3 available hai."
+  "versionCode": 76,
+  "versionName": "1.3.1",
+  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.3.1/app-release.apk",
+  "releaseNotes": "ASL Beats update: fixes autoplay audio continuity and updates app in place without duplicates."
 }

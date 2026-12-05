@@ -901,6 +901,30 @@ fun NavGraphBuilder.navigationBuilder(
     composable(com.mochyy.mochymusic.ui.screens.ai.ROUTE_ABOUT_SETTINGS) {
         com.mochyy.mochymusic.ui.screens.settings.AboutSettingsScreen(navController = navController)
     }
+
+    composable(
+        route = "${com.mochyy.mochymusic.ui.screens.vibe.ROUTE_FIND_THIS_VIBE}?songId={songId}&title={title}&artist={artist}&album={album}&thumb={thumb}",
+        arguments = listOf(
+            navArgument("songId") { type = NavType.StringType; nullable = true; defaultValue = null },
+            navArgument("title") { type = NavType.StringType; nullable = true; defaultValue = null },
+            navArgument("artist") { type = NavType.StringType; nullable = true; defaultValue = null },
+            navArgument("album") { type = NavType.StringType; nullable = true; defaultValue = null },
+            navArgument("thumb") { type = NavType.StringType; nullable = true; defaultValue = null },
+        ),
+    ) { entry ->
+        com.mochyy.mochymusic.ui.screens.vibe.FindThisVibeScreen(
+            navController = navController,
+            songId = entry.arguments?.getString("songId"),
+            title = entry.arguments?.getString("title"),
+            artist = entry.arguments?.getString("artist"),
+            album = entry.arguments?.getString("album"),
+            thumbnailUrl = entry.arguments?.getString("thumb"),
+        )
+    }
+
+    composable(com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN) {
+        com.mochyy.mochymusic.ui.screens.wallpaper.LivingLockScreenStudioScreen(navController = navController)
+    }
 }
 
 internal data class LocalAudioMetadata(

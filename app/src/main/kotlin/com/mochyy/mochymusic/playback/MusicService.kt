@@ -122,6 +122,7 @@ import com.mochyy.mochymusic.crossmix.CrossmixAnalysisRepository
 import com.mochyy.mochymusic.constants.DisableLoadMoreWhenRepeatAllKey
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
@@ -132,6 +133,9 @@ import com.mochyy.mochymusic.constants.MediaSessionConstants.CommandToggleShuffl
 import com.mochyy.mochymusic.constants.MediaSessionConstants.CommandToggleStartRadio
 import com.mochyy.mochymusic.constants.OfflineModeKey
 import com.mochyy.mochymusic.constants.PauseListenHistoryKey
+import com.mochyy.mochymusic.constants.PauseSearchHistoryKey
+import com.mochyy.mochymusic.viewmodels.ListeningSignals
+import kotlin.math.roundToInt
 import com.mochyy.mochymusic.constants.MixWithOtherAppsKey
 import com.mochyy.mochymusic.constants.PauseOnMute
 import com.mochyy.mochymusic.constants.PersistentQueueKey
@@ -420,6 +424,14 @@ class MusicService :
     private val usedInfiniteSeeds = HashSet<String>()
     // Seeds whose radio couldn't be loaded (usually a network error), given another go on a retry.
     private val failedInfiniteSeeds = HashSet<String>()
+
+    private val signals by lazy { ListeningSignals(this) }
+    private var trackingItem: MediaItem? = null
+    private var trackingMetadata: com.mochyy.mochymusic.models.MediaMetadata? = null
+    private var trackingPlayedMs = 0L
+    private var trackingPlayingSince = -1L
+    private var consecutiveAutoplaySkips = 0
+    private var lastFullyPlayedSongId: String? = null
 
     // When the runway gives up with the queue running dry, it tries again after a growing delay,
     // rather than leaving a single searched song with nothing after it until the next song change.
@@ -1045,6 +1057,46 @@ class MusicService :
                 }
             }
         }
+
+        currentMediaMetadata
+            .distinctUntilChangedBy { "${it?.id}|${it?.thumbnailUrl}|${it?.title}" }
+            .collectLatest(scope) { meta ->
+                val palette = if (meta?.thumbnailUrl != null) {
+                    com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache.resolve(
+                        this@MusicService,
+                        meta.thumbnailUrl,
+                    )
+                } else {
+                    com.mochyy.mochymusic.ui.player.LivingArtworkPalette.Default
+                }
+                val (playingNow, posMs, durMs) = withContext(Dispatchers.Main) {
+                    val p = player
+                    Triple(
+                        p.isPlaying,
+                        p.currentPosition.coerceAtLeast(0L),
+                        p.duration.takeIf { it > 0L } ?: ((meta?.duration ?: 0).toLong() * 1000L),
+                    )
+                }
+                com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.publishPlaybackFrame(
+                    context = this@MusicService,
+                    songId = meta?.id,
+                    title = meta?.title.orEmpty(),
+                    artist = meta?.artists?.joinToString(", ") { it.name }.orEmpty(),
+                    album = meta?.album?.title.orEmpty(),
+                    playlistTitle = queueTitle.orEmpty(),
+                    artworkUrl = meta?.thumbnailUrl,
+                    isPlaying = playingNow,
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    bassEnergy = 0f,
+                    midEnergy = 0f,
+                    trebleEnergy = 0f,
+                    beatImpulse = 0f,
+                    spectrumBins = emptyList(),
+                    hasRealAudioSpectrum = false,
+                    palette = palette,
+                )
+            }
 
         dataStore.data
             .map { prefs ->
@@ -2246,7 +2298,7 @@ class MusicService :
                 .getOrNull()
                 ?.fresh()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { return it }
+                ?.let { return scoreAndSortAutoplayCandidates(it) }
         }
 
         // Seed a fresh radio from the most recent online song we haven't seeded from yet, so the
@@ -2265,7 +2317,7 @@ class MusicService :
             .getOrDefault(emptyList())
             .fresh()
         infiniteSource = radio
-        if (radioItems.isNotEmpty()) return radioItems
+        if (radioItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(radioItems)
 
         val relatedItems = runCatching {
             withContext(Dispatchers.IO) {
@@ -2274,7 +2326,7 @@ class MusicService :
                 YouTube.related(relatedEndpoint).getOrNull()?.songs.orEmpty().map { it.toMediaItem() }
             }
         }.getOrDefault(emptyList()).fresh()
-        if (relatedItems.isNotEmpty()) return relatedItems
+        if (relatedItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(relatedItems)
 
         // Last resort, for when YouTube gives a signed-out session neither a radio nor related
         // songs: the seed's artist's own songs.
@@ -2288,12 +2340,208 @@ class MusicService :
                     .map { it.toMediaItem() }
             }
         }.getOrDefault(emptyList()).fresh().distinctBy { it.mediaId }
-        if (artistItems.isNotEmpty()) return artistItems
+        if (artistItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(artistItems)
 
         // Nothing came back for this seed: keep it out of this round, but let a retry use it again
         // (for a song played from search it's the only seed there is).
         failedInfiniteSeeds += seed
         return emptyList()
+    }
+
+    private suspend fun scoreAndSortAutoplayCandidates(candidates: List<MediaItem>): List<MediaItem> {
+        if (candidates.isEmpty()) return emptyList()
+
+        val hidden = NotRecommended.songs
+        val pool = candidates.filter { it.mediaId !in hidden }
+        if (pool.isEmpty()) return candidates
+
+        val pauseListening = runCatching { dataStore.get(PauseListenHistoryKey, false) }.getOrDefault(false)
+        val pauseSearch = runCatching { dataStore.get(PauseSearchHistoryKey, false) }.getOrDefault(false)
+
+        val recentSkips = if (!pauseListening) runCatching { signals.recentSkips(14) }.getOrDefault(emptyList()) else emptyList()
+        val skippedSongIds = recentSkips.map { it.songId }.toSet()
+
+        val artistSkipCounts = mutableMapOf<String, Int>()
+        if (!pauseListening) {
+            recentSkips.flatMap { it.artists }.forEach { name ->
+                val key = name.trim().lowercase()
+                if (key.isNotEmpty()) {
+                    artistSkipCounts[key] = (artistSkipCounts[key] ?: 0) + 1
+                }
+            }
+        }
+        val artistsSkipped3OrMore = artistSkipCounts.filter { it.value >= 3 }.keys
+
+        val nowLocal = LocalDateTime.now()
+        val thirtyDaysAgo = nowLocal.minusDays(30)
+        val oneDayAgo = nowLocal.minusDays(1)
+
+        val recentEventsList = if (!pauseListening) {
+            runCatching { database.recentEvents(500).first() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val artistPlayCounts30d = mutableMapOf<String, Int>()
+        val playedLast24h = mutableSetOf<String>()
+        val allPlayedArtists = mutableSetOf<String>()
+
+        for (eventWithSong in recentEventsList) {
+            val ts = eventWithSong.event.timestamp
+            val songId = eventWithSong.event.songId
+            if (ts >= oneDayAgo) {
+                playedLast24h += songId
+            }
+            val artists = eventWithSong.song.artists.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }
+            allPlayedArtists.addAll(artists)
+            if (ts >= thirtyDaysAgo) {
+                for (artist in artists) {
+                    artistPlayCounts30d[artist] = (artistPlayCounts30d[artist] ?: 0) + 1
+                }
+            }
+        }
+        val oftenPlayedArtists = artistPlayCounts30d.filter { it.value >= 2 }.keys
+
+        val likedSongs = runCatching { database.likedSongsByCreateDateAsc().first() }.getOrDefault(emptyList())
+        val likedArtists = likedSongs.flatMap { it.artists }.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        val last10Searches = if (!pauseSearch) {
+            runCatching { database.searchHistory().first() }.getOrDefault(emptyList())
+                .take(10)
+                .map { it.query.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+
+        val hasHistory = (!pauseListening && (recentEventsList.isNotEmpty() || recentSkips.isNotEmpty())) ||
+                likedArtists.isNotEmpty() ||
+                (!pauseSearch && last10Searches.isNotEmpty())
+
+        if (!hasHistory) {
+            return pool
+        }
+
+        val familiarArtistSet = (oftenPlayedArtists + likedArtists + allPlayedArtists).toSet()
+
+        fun getArtistNames(item: MediaItem): List<String> {
+            val fromMetadata = item.metadata?.artists?.map { it.name.trim().lowercase() }?.filter { it.isNotEmpty() }
+            if (!fromMetadata.isNullOrEmpty()) return fromMetadata
+            val fromMediaMetadata = item.mediaMetadata.artist?.toString()?.trim()?.lowercase()
+            if (!fromMediaMetadata.isNullOrEmpty()) return listOf(fromMediaMetadata)
+            return emptyList()
+        }
+
+        fun getTitle(item: MediaItem): String {
+            return (item.metadata?.title ?: item.mediaMetadata.title?.toString() ?: "").trim().lowercase()
+        }
+
+        val scores = mutableMapOf<String, Int>()
+        for (item in pool) {
+            var score = 0
+            val artists = getArtistNames(item)
+            val title = getTitle(item)
+
+            if (artists.any { it in oftenPlayedArtists }) {
+                score += 3
+            }
+            if (artists.any { it in likedArtists }) {
+                score += 2
+            }
+            if (last10Searches.any { q -> title.contains(q) || q.contains(title) || artists.any { a -> a.contains(q) || q.contains(a) } }) {
+                score += 2
+            }
+            if (item.mediaId in skippedSongIds) {
+                score -= 4
+            }
+            if (artists.any { it in artistsSkipped3OrMore }) {
+                score -= 3
+            }
+            if (item.mediaId in playedLast24h) {
+                score -= 2
+            }
+
+            scores[item.mediaId] = score
+        }
+
+        val familiarList = pool.filter { item ->
+            getArtistNames(item).any { it in familiarArtistSet }
+        }.sortedByDescending { scores[it.mediaId] ?: 0 }.toMutableList()
+
+        val newList = pool.filter { item ->
+            getArtistNames(item).none { it in familiarArtistSet }
+        }.sortedByDescending { scores[it.mediaId] ?: 0 }.toMutableList()
+
+        if (familiarList.isEmpty() || newList.isEmpty()) {
+            return pool.sortedByDescending { scores[it.mediaId] ?: 0 }
+        }
+
+        val selected = mutableListOf<MediaItem>()
+        val selectedIds = mutableSetOf<String>()
+        val artistCounts = mutableMapOf<String, Int>()
+
+        fun canAddArtist(item: MediaItem): Boolean {
+            val artists = getArtistNames(item)
+            return artists.all { (artistCounts[it] ?: 0) < 2 }
+        }
+
+        fun recordArtist(item: MediaItem) {
+            selected.add(item)
+            selectedIds.add(item.mediaId)
+            for (artist in getArtistNames(item)) {
+                artistCounts[artist] = (artistCounts[artist] ?: 0) + 1
+            }
+        }
+
+        val targetCount = pool.size
+        val targetFamiliar = (targetCount * 0.7f).roundToInt().coerceIn(1, targetCount)
+        var familiarCount = 0
+
+        while (selected.size < targetCount && (familiarList.isNotEmpty() || newList.isNotEmpty())) {
+            val wantFamiliar = familiarCount < targetFamiliar && familiarList.isNotEmpty() &&
+                    (newList.isEmpty() || familiarCount.toFloat() / (selected.size + 1).coerceAtLeast(1) <= 0.7f)
+
+            var added = false
+            if (wantFamiliar) {
+                val idx = familiarList.indexOfFirst { canAddArtist(it) }
+                if (idx != -1) {
+                    val item = familiarList.removeAt(idx)
+                    recordArtist(item)
+                    familiarCount++
+                    added = true
+                }
+            }
+            if (!added && newList.isNotEmpty()) {
+                val idx = newList.indexOfFirst { canAddArtist(it) }
+                if (idx != -1) {
+                    val item = newList.removeAt(idx)
+                    recordArtist(item)
+                    added = true
+                }
+            }
+            if (!added && familiarList.isNotEmpty()) {
+                val idx = familiarList.indexOfFirst { canAddArtist(it) }
+                if (idx != -1) {
+                    val item = familiarList.removeAt(idx)
+                    recordArtist(item)
+                    familiarCount++
+                    added = true
+                }
+            }
+            if (!added) {
+                break
+            }
+        }
+
+        val remaining = (familiarList + newList).sortedByDescending { scores[it.mediaId] ?: 0 }
+        for (item in remaining) {
+            if (item.mediaId !in selectedIds) {
+                selected.add(item)
+                selectedIds.add(item.mediaId)
+            }
+        }
+
+        return if (selected.isNotEmpty()) selected else pool
     }
 
     fun setInfiniteQueueEnabled(enabled: Boolean) {
@@ -2851,27 +3099,136 @@ class MusicService :
 
     private var previousMediaItemIndex = C.INDEX_UNSET
 
+    private var audioRefreshJob: Job? = null
+
+    private fun refreshAudioAfterAutoAdvance() {
+        audioRefreshJob?.cancel()
+        val songId = player.currentMediaItem?.mediaId ?: return
+        audioRefreshJob = scope.launch {
+            var waitedMs = 0L
+            while (player.playWhenReady &&
+                (!player.isPlaying || crossmixDirector.isTransitioning) &&
+                waitedMs < 15_000L) {
+                delay(100L)
+                waitedMs += 100L
+            }
+            delay(300L)
+            if (!player.isPlaying || player.currentMediaItem?.mediaId != songId) return@launch
+            if (isCrossfading || crossmixDirector.isTransitioning ||
+                transport.isFading || isAlarmFading) return@launch
+            if (castConnectionHandler?.isCasting?.value == true) return@launch
+            Timber.tag(TAG).i("Auto-advance audio refresh: volume=${player.volume} focus=$hasAudioFocus")
+            closeAudioEffectSession()
+            playerCrossmixProcessors[player]?.clear()
+            // seeking to the exact same position is ignored, so go back 100 ms
+            player.seekTo((player.currentPosition - 100L).coerceAtLeast(0L))
+            player.volume = targetVolume()
+            if (requestAudioFocus()) openAudioEffectSession()
+        }
+    }
+
+    private fun triggerAutoplayFallback() {
+        val fallbackSeed = lastFullyPlayedSongId
+        Timber.tag(TAG).i("2 autoplay songs skipped in a row: resetting autoplay queue from last fully played song $fallbackSeed")
+        removeUpcomingAutoplay()
+        if (fallbackSeed != null && !fallbackSeed.startsWith("LOCAL_") && fallbackSeed !in NotRecommended.songs) {
+            val radio = YouTubeQueue(WatchEndpoint(videoId = fallbackSeed, playlistId = "RDAMVM$fallbackSeed"))
+            infiniteSource = radio
+            usedInfiniteSeeds.clear()
+            usedInfiniteSeeds += fallbackSeed
+        } else {
+            infiniteSource = null
+        }
+        ensureQueueRunway()
+    }
+
+    private fun handleTrackTransitionForSignals(newMediaItem: MediaItem?) {
+        val now = SystemClock.elapsedRealtime()
+        if (trackingPlayingSince >= 0) {
+            trackingPlayedMs += (now - trackingPlayingSince)
+            trackingPlayingSince = if (player.isPlaying) now else -1L
+        }
+
+        val previousMeta = trackingMetadata
+        val previousItem = trackingItem
+        val newMeta = newMediaItem?.metadata
+
+        if (previousMeta != null && previousMeta.id != newMeta?.id) {
+            val durationMs = previousMeta.duration * 1000L
+            val isSkip = trackingPlayedMs in 300 until 30_000 && (durationMs <= 0 || trackingPlayedMs < durationMs / 2) && (durationMs !in 1 until 40_000)
+            val isFullPlay = trackingPlayedMs >= 30_000 || (durationMs > 0 && trackingPlayedMs >= (durationMs * 0.8f).toLong())
+
+            val pauseListening = runCatching { dataStore.get(PauseListenHistoryKey, false) }.getOrDefault(false)
+            if (!pauseListening) {
+                signals.onTrackLeft(previousMeta, trackingPlayedMs)
+            }
+
+            if (isFullPlay) {
+                lastFullyPlayedSongId = previousMeta.id
+                consecutiveAutoplaySkips = 0
+            } else if (isSkip) {
+                if (previousItem?.isAutoplay == true) {
+                    consecutiveAutoplaySkips++
+                    Timber.tag(TAG).i("Autoplay song skipped ($consecutiveAutoplaySkips in a row): ${previousMeta.title}")
+                    if (consecutiveAutoplaySkips >= 2) {
+                        consecutiveAutoplaySkips = 0
+                        triggerAutoplayFallback()
+                    }
+                } else {
+                    consecutiveAutoplaySkips = 0
+                }
+            }
+        }
+
+        trackingItem = newMediaItem
+        trackingMetadata = newMeta
+        trackingPlayedMs = 0L
+        trackingPlayingSince = if (player.isPlaying && newMeta != null) now else -1L
+        if (lastFullyPlayedSongId == null && newMeta != null) {
+            lastFullyPlayedSongId = newMeta.id
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (isPlaying) {
+            if (trackingPlayingSince < 0 && trackingMetadata != null) {
+                trackingPlayingSince = now
+            }
+        } else {
+            if (trackingPlayingSince >= 0) {
+                trackingPlayedMs += (now - trackingPlayingSince)
+                trackingPlayingSince = -1L
+            }
+        }
+    }
+
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
         reason: Int,
     ) {
         clearStreamFailure()
+        handleTrackTransitionForSignals(mediaItem)
         if (!promotingCrossmix && !promotingCrossfade) crossmixDirector.onItemChanged()
 
         val isNaturalAutoAdvance =
-            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !promotingCrossmix && !promotingCrossfade && !isCrossfading
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !promotingCrossmix && !promotingCrossfade
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT || isNaturalAutoAdvance) {
+            // Cancel any in-flight or stuck crossfades so the promoted/current player is never left at volume 0
+            if (isCrossfading || fadingPlayer != null || secondaryPlayer != null || crossfadeJob?.isActive == true) {
+                abortCrossfade(restoreVolume = true)
+            }
+            isCrossfading = false
             // Ensure no leftover crossmix mute/filter, transport fade, or dropped volume/session silences an auto-advanced or looped song
             playerCrossmixProcessors[player]?.clear()
             transport.cancel()
             if (!isAlarmFading) {
                 player.volume = targetVolume()
             }
-            if (player.playWhenReady && (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)) {
-                if (requestAudioFocus()) {
-                    openAudioEffectSession()
-                }
+            if (requestAudioFocus()) {
+                openAudioEffectSession()
             }
+            refreshAudioAfterAutoAdvance()
         }
         // the songs either side of the new one get their first seconds fetched, for a blended skip
         prefetchNeighbours()
@@ -2950,6 +3307,15 @@ class MusicService :
             waitingForNetworkConnection.value = false
             retryJob?.cancel()
 
+            if (player.playWhenReady && !transport.isFading && !isAlarmFading && !isCrossfading && !crossmixDirector.isTransitioning) {
+                if (player.volume == 0f && targetVolume() > 0f) {
+                    player.volume = targetVolume()
+                }
+                if (requestAudioFocus()) {
+                    openAudioEffectSession()
+                }
+            }
+
             player.currentMediaItem?.mediaId?.let { mediaId ->
                 resetRetryCount(mediaId)
                 Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
@@ -2992,6 +3358,10 @@ class MusicService :
     private fun updatePulseSyncTap(active: Boolean) {
         pulseSyncTapJob?.cancel()
         pulseSyncTapJob = null
+        val currentMeta = currentMediaMetadata.value
+        val currentPalette = com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache
+            .getCached(currentMeta?.thumbnailUrl)
+            ?: com.mochyy.mochymusic.ui.player.LivingArtworkPalette.Default
         if (!active) {
             com.mochyy.mochymusic.playback.pulse.AslPulseSyncEngine.onPlaybackFrame(
                 context = this,
@@ -3004,71 +3374,140 @@ class MusicService :
                 pauseScreenOff = true,
                 isScreenInteractive = true,
                 isPlaying = false,
-                songId = currentMediaMetadata.value?.id,
+                songId = currentMeta?.id,
                 positionMs = 0L,
                 bass = 0f,
                 mid = 0f,
                 treble = 0f,
-                artworkPalette = com.mochyy.mochymusic.ui.player.LivingArtworkPalette.Default,
+                artworkPalette = currentPalette,
+            )
+            com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.publishPlaybackFrame(
+                context = this,
+                songId = currentMeta?.id,
+                title = currentMeta?.title.orEmpty(),
+                artist = currentMeta?.artists?.joinToString(", ") { it.name }.orEmpty(),
+                album = currentMeta?.album?.title.orEmpty(),
+                playlistTitle = queueTitle.orEmpty(),
+                artworkUrl = currentMeta?.thumbnailUrl,
+                isPlaying = false,
+                positionMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L),
+                durationMs = runCatching { player.duration.takeIf { it > 0L } }.getOrNull()
+                    ?: ((currentMeta?.duration ?: 0).toLong() * 1000L),
+                bassEnergy = 0f,
+                midEnergy = 0f,
+                trebleEnergy = 0f,
+                beatImpulse = 0f,
+                spectrumBins = emptyList(),
+                hasRealAudioSpectrum = false,
+                palette = currentPalette,
             )
             return
         }
         pulseSyncTapJob = scope.launch(Dispatchers.Default) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            var smoothBass = 0f
+            val summaryBins = FloatArray(16)
             while (isActive) {
-                val enabled = dataStore.get(com.mochyy.mochymusic.constants.AslPulseSyncEnabledKey, false)
-                if (!enabled) {
+                val pulseEnabled = dataStore.get(com.mochyy.mochymusic.constants.AslPulseSyncEnabledKey, false)
+                val visualConsumersActive = com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.hasActiveConsumers()
+                if (!pulseEnabled && !visualConsumersActive) {
                     delay(1_000L)
                     continue
                 }
                 val isInteractive = powerManager?.isInteractive ?: true
-                val (playingNow, posMs, songId, spectrum) = withContext(Dispatchers.Main) {
+                val (playingNow, posMs, durMs, metaSnapshot, spectrum) = withContext(Dispatchers.Main) {
                     val p = player
                     val meta = currentMediaMetadata.value
-                    arrayOf<Any?>(p.isPlaying, p.currentPosition, meta?.id, spectrumOf(p))
+                    arrayOf<Any?>(
+                        p.isPlaying,
+                        p.currentPosition,
+                        p.duration.takeIf { it > 0L } ?: ((meta?.duration ?: 0).toLong() * 1000L),
+                        meta,
+                        spectrumOf(p),
+                    )
                 }
                 val isPlay = playingNow as Boolean
-                val position = posMs as Long
-                val id = songId as String?
+                val position = (posMs as Long).coerceAtLeast(0L)
+                val duration = (durMs as Long).coerceAtLeast(0L)
+                val meta = metaSnapshot as? com.mochyy.mochymusic.models.MediaMetadata
+                val id = meta?.id
                 val spec = spectrum as? com.mochyy.mochymusic.playback.audio.AudioSpectrum
                 var bass = 0f
                 var mid = 0f
                 var treble = 0f
+                var hasSpectrum = false
                 if (isPlay && spec != null && spec.read(position, pulseSpectrumBuffer)) {
+                    hasSpectrum = true
                     for (i in 0 until 8) bass += pulseSpectrumBuffer[i]
                     for (i in 8 until 24) mid += pulseSpectrumBuffer[i]
                     for (i in 24 until pulseSpectrumBuffer.size) treble += pulseSpectrumBuffer[i]
                     bass /= 8f
                     mid /= 16f
                     treble /= (pulseSpectrumBuffer.size - 24).toFloat()
+                    val step = (pulseSpectrumBuffer.size / summaryBins.size).coerceAtLeast(1)
+                    for (b in summaryBins.indices) {
+                        val idx = (b * step).coerceAtMost(pulseSpectrumBuffer.lastIndex)
+                        summaryBins[b] = pulseSpectrumBuffer[idx].coerceIn(0f, 1f)
+                    }
+                } else {
+                    summaryBins.fill(0f)
                 }
-                val modeName = dataStore.get(com.mochyy.mochymusic.constants.AslPulseSyncModeKey, "BEAT_SYNC")
-                val mode = runCatching {
-                    com.mochyy.mochymusic.playback.pulse.AslPulseLightingMode.valueOf(modeName)
-                }.getOrDefault(com.mochyy.mochymusic.playback.pulse.AslPulseLightingMode.BEAT_SYNC)
+                smoothBass = smoothBass * 0.78f + bass * 0.22f
+                val beatImpulse = ((bass - smoothBass) * 3.2f).coerceIn(0f, 1f)
+
                 val cachedPalette = com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache
-                    .getCached(currentMediaMetadata.value?.thumbnailUrl)
+                    .getCached(meta?.thumbnailUrl)
                     ?: com.mochyy.mochymusic.ui.player.LivingArtworkPalette.Default
 
-                com.mochyy.mochymusic.playback.pulse.AslPulseSyncEngine.onPlaybackFrame(
-                    context = this@MusicService,
-                    enabled = true,
-                    mode = mode,
-                    userColorArgb = 0xFF6366F1.toInt(),
-                    brightness = 0.85f,
-                    sensitivity = 1.0f,
-                    batterySaverOption = false,
-                    pauseScreenOff = true,
-                    isScreenInteractive = isInteractive,
-                    isPlaying = isPlay,
-                    songId = id,
-                    positionMs = position,
-                    bass = bass,
-                    mid = mid,
-                    treble = treble,
-                    artworkPalette = cachedPalette,
-                )
-                delay(60L)
+                if (pulseEnabled) {
+                    val modeName = dataStore.get(com.mochyy.mochymusic.constants.AslPulseSyncModeKey, "BEAT_SYNC")
+                    val mode = runCatching {
+                        com.mochyy.mochymusic.playback.pulse.AslPulseLightingMode.valueOf(modeName)
+                    }.getOrDefault(com.mochyy.mochymusic.playback.pulse.AslPulseLightingMode.BEAT_SYNC)
+
+                    com.mochyy.mochymusic.playback.pulse.AslPulseSyncEngine.onPlaybackFrame(
+                        context = this@MusicService,
+                        enabled = true,
+                        mode = mode,
+                        userColorArgb = 0xFF6366F1.toInt(),
+                        brightness = 0.85f,
+                        sensitivity = 1.0f,
+                        batterySaverOption = false,
+                        pauseScreenOff = true,
+                        isScreenInteractive = isInteractive,
+                        isPlaying = isPlay,
+                        songId = id,
+                        positionMs = position,
+                        bass = bass,
+                        mid = mid,
+                        treble = treble,
+                        artworkPalette = cachedPalette,
+                    )
+                }
+
+                if (visualConsumersActive) {
+                    com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.publishPlaybackFrame(
+                        context = this@MusicService,
+                        songId = id,
+                        title = meta?.title.orEmpty(),
+                        artist = meta?.artists?.joinToString(", ") { it.name }.orEmpty(),
+                        album = meta?.album?.title.orEmpty(),
+                        playlistTitle = queueTitle.orEmpty(),
+                        artworkUrl = meta?.thumbnailUrl,
+                        isPlaying = isPlay,
+                        positionMs = position,
+                        durationMs = duration,
+                        bassEnergy = bass,
+                        midEnergy = mid,
+                        trebleEnergy = treble,
+                        beatImpulse = beatImpulse,
+                        spectrumBins = if (hasSpectrum) summaryBins.toList() else emptyList(),
+                        hasRealAudioSpectrum = hasSpectrum,
+                        palette = cachedPalette,
+                    )
+                }
+
+                delay(if (isInteractive) 50L else 500L)
             }
         }
     }
@@ -4418,6 +4857,25 @@ class MusicService :
         isRunning = false
         pulseSyncTapJob?.cancel()
         pulseSyncTapJob = null
+        com.mochyy.mochymusic.wallpaper.MusicVisualStateBus.publishPlaybackFrame(
+            context = this,
+            songId = currentMediaMetadata.value?.id,
+            title = currentMediaMetadata.value?.title.orEmpty(),
+            artist = currentMediaMetadata.value?.artists?.joinToString(", ") { it.name }.orEmpty(),
+            album = currentMediaMetadata.value?.album?.title.orEmpty(),
+            playlistTitle = queueTitle.orEmpty(),
+            artworkUrl = currentMediaMetadata.value?.thumbnailUrl,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = 0L,
+            bassEnergy = 0f,
+            midEnergy = 0f,
+            trebleEnergy = 0f,
+            beatImpulse = 0f,
+            spectrumBins = emptyList(),
+            hasRealAudioSpectrum = false,
+            palette = com.mochyy.mochymusic.ui.player.LivingArtworkPalette.Default,
+        )
 
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         audioOutputs.release()
@@ -4845,6 +5303,7 @@ class MusicService :
         if (fadingPlayer != null || isCrossfading) {
             cleanupCrossfade()
         }
+        isCrossfading = false
         if (restoreVolume && ::player.isInitialized && !isAlarmFading) {
             player.volume = targetVolume()
         }
@@ -5044,7 +5503,7 @@ class MusicService :
                     delay(CrossfadeFrameMs)
                     val now = android.os.SystemClock.elapsedRealtime()
                     // a pause mid-crossfade holds both songs where they are
-                    if (nextPlayer.isPlaying) heardMs += now - last
+                    if (nextPlayer.isPlaying || (nextPlayer.playWhenReady && nextPlayer.playbackState == Player.STATE_READY)) heardMs += now - last
                     last = now
                     val progress = (heardMs.toFloat() / durationMs).coerceIn(0f, 1f)
                     try {
@@ -5059,13 +5518,18 @@ class MusicService :
             } finally {
                 runCatching { fadingPlayer?.volume = 0f }
                 cleanupCrossfade()
-                if (player === nextPlayer) {
-                    runCatching {
-                        nextPlayer.volume = targetVolume()
-                        if (nextPlayer.playWhenReady && requestAudioFocus()) {
-                            openAudioEffectSession()
-                        }
+                isCrossfading = false
+                runCatching {
+                    nextPlayer.volume = targetVolume()
+                    if (::player.isInitialized && !isAlarmFading && !transport.isFading) {
+                        player.volume = targetVolume()
                     }
+                    if (nextPlayer.playWhenReady && requestAudioFocus()) {
+                        openAudioEffectSession()
+                    }
+                }
+                if (player === nextPlayer) {
+                    if (isActive) refreshAudioAfterAutoAdvance()
                 }
                 crossfadeJob = null
             }
@@ -5609,6 +6073,7 @@ class MusicService :
             fadingLoudnessEnhancer?.runCatching { release() }
             fadingLoudnessEnhancer = null
             sleepTimer.notifySongTransition()
+            refreshAudioAfterAutoAdvance()
         }
 
         override fun discard(incoming: ExoPlayer) {

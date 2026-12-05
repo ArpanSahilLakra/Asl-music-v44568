@@ -83,6 +83,7 @@ class SpatialAudioProcessor(private val service: AudioFxService) : AudioProcesso
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        inputEnded = false
         if (inChannels == 0) {
             if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
                 sampleRate = pendingFormat.sampleRate

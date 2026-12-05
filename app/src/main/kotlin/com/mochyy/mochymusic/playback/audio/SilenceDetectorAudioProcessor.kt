@@ -56,6 +56,7 @@ class SilenceDetectorAudioProcessor(
             outputBuffer = EMPTY_BUFFER
             return
         }
+        inputEnded = false
 
         if (instantModeEnabled && sampleRate > 0 && channelCount > 0) {
             detectSilence(inputBuffer)

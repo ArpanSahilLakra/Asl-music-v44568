@@ -399,5 +399,92 @@ class ByokAiProxyTests(unittest.TestCase):
         self.assertEqual(_map_upstream_error(503, "Google Gemini", "gemini-2.5-flash").status_code, 502)
 
 
+class VibeApiTest(unittest.TestCase):
+    def test_vibe_analyze_deterministic_fallback_and_missing_signals(self) -> None:
+        if not HAS_FASTAPI:
+            self.skipTest("FastAPI not installed in local test environment")
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/vibe/analyze",
+            json={
+                "song": {
+                    "id": "song_rain_1",
+                    "title": "Rainy Heartbreak Memories",
+                    "artist": "Velvet Echo",
+                }
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["analysisSource"], "METADATA_FALLBACK")
+        self.assertEqual(data["primaryMood"], "Melancholic")
+        self.assertIn("BPM", data["missingSignals"])
+        self.assertIn("Lyrics", data["missingSignals"])
+        self.assertIn("Title", data["analysedSignals"])
+
+    def test_vibe_analyze_respects_measured_bpm_and_energy(self) -> None:
+        if not HAS_FASTAPI:
+            self.skipTest("FastAPI not installed in local test environment")
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/vibe/analyze",
+            json={
+                "song": {"id": "song_drive_1", "title": "Neon Night Drive", "artist": "Synth Rider"},
+                "audioFeatures": {"bpm": 128, "energy": 0.88},
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["energyScore"], 88)
+        self.assertEqual(data["tempoPreference"], "UPBEAT")
+        self.assertIn("BPM", data["analysedSignals"])
+        self.assertIn("Audio energy", data["analysedSignals"])
+
+    def test_vibe_analyze_rejects_empty_title(self) -> None:
+        if not HAS_FASTAPI:
+            self.skipTest("FastAPI not installed in local test environment")
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/vibe/analyze",
+            json={"song": {"id": "s1", "title": "", "artist": "Someone"}},
+        )
+        self.assertEqual(resp.status_code, 422)
+
+    def test_vibe_recommend_ranks_real_catalogue_and_excludes_duplicates(self) -> None:
+        if not HAS_FASTAPI:
+            self.skipTest("FastAPI not installed in local test environment")
+        from vibe_api import configure_ytmusic_provider
+
+        configure_ytmusic_provider(lambda: FakeYTMusic())
+        try:
+            client = TestClient(app)
+            resp = client.post(
+                "/api/v1/vibe/recommend",
+                json={
+                    "vibeProfile": {
+                        "vibeName": "Midnight Neon Drive",
+                        "primaryMood": "Nocturnal",
+                        "secondaryMood": "Hypnotic",
+                        "energyScore": 68,
+                        "emotionalIntensity": 72,
+                        "tempoPreference": "MEDIUM",
+                        "atmosphereTags": ["Midnight", "Neon", "Synth"],
+                        "seedSongId": "vid_001",
+                    },
+                    "excludeSongIds": ["vid_001"],
+                    "page": 0,
+                    "pageSize": 10,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()
+            ids = [r["songId"] for r in payload["recommendations"]]
+            self.assertNotIn("vid_001", ids)
+            self.assertIn("vid_no_thumb", ids)
+            self.assertTrue(all(r["matchExplanation"] for r in payload["recommendations"]))
+        finally:
+            configure_ytmusic_provider(get_ytmusic_client)
+
+
 if __name__ == "__main__":
     unittest.main()

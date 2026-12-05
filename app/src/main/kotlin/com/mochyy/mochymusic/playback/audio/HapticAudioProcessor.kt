@@ -64,6 +64,7 @@ class HapticAudioProcessor(
             outputBuffer = EMPTY_BUFFER
             return
         }
+        inputEnded = false
 
         if (enabled && sampleRate > 0 && channelCount > 0) {
             processHaptics(inputBuffer)

@@ -407,6 +407,30 @@ fun AlbumMenu(
         item {
             Material3MenuGroup(
                 items = listOfNotNull(
+                    Material3MenuItemData(
+                        title = { Text(text = stringResource(R.string.find_this_vibe_title)) },
+                        description = { Text(text = stringResource(R.string.find_this_vibe_subtitle)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.sparks),
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            val firstTrack = songs.firstOrNull()
+                            onDismiss()
+                            navController.navigate(
+                                com.mochyy.mochymusic.ui.screens.vibe.buildFindThisVibeRoute(
+                                    songId = firstTrack?.id ?: album.id,
+                                    title = firstTrack?.song?.title ?: album.album.title,
+                                    artist = firstTrack?.artists?.joinToString(", ") { it.name }
+                                        ?: album.artists.joinToString(", ") { it.name },
+                                    album = album.album.title,
+                                    thumbnailUrl = album.album.thumbnailUrl ?: firstTrack?.song?.thumbnailUrl,
+                                ),
+                            )
+                        }
+                    ),
                     if (true) {
                         Material3MenuItemData(
                             title = { Text(text = stringResource(R.string.play_next)) },

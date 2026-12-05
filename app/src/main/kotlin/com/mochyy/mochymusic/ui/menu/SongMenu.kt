@@ -395,6 +395,28 @@ fun SongMenu(
             Material3MenuGroup(
                 items = listOfNotNull(
                     Material3MenuItemData(
+                        title = { Text(text = stringResource(R.string.find_this_vibe_title)) },
+                        description = { Text(text = stringResource(R.string.find_this_vibe_subtitle)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.sparks),
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            onDismiss()
+                            navController.navigate(
+                                com.mochyy.mochymusic.ui.screens.vibe.buildFindThisVibeRoute(
+                                    songId = song.id,
+                                    title = song.song.title,
+                                    artist = song.artists.joinToString(", ") { it.name },
+                                    album = song.album?.title ?: song.song.albumName,
+                                    thumbnailUrl = song.song.thumbnailUrl,
+                                ),
+                            )
+                        }
+                    ),
+                    Material3MenuItemData(
                         title = { Text(text = stringResource(R.string.add_to_an_playlist)) },
                         icon = {
                             Icon(

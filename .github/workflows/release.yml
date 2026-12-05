@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - "main"
+    paths:
+      - "app/build.gradle.kts"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
@@ -35,14 +40,16 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
-          if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
-            keytool -changealias \
-              -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -alias "$KEY_ALIAS" \
-              -destalias "upload" \
-              -keypass "$KEY_PASSWORD"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+            if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -alias "$KEY_ALIAS" \
+                -destalias "upload" \
+                -keypass "$KEY_PASSWORD"
+            fi
           fi
 
       - name: Configure Google Services (Optional)
@@ -86,36 +93,53 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
+      - name: Resolve Release Version and Tag
+        id: version
+        run: |
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n 1)
+          GRADLE_VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VERSION_NAME="${GRADLE_VERSION_NAME:-8.3.3}"
+            TAG_NAME="v${VERSION_NAME}-b${VERSION_CODE}"
+          fi
+          echo "version_code=${VERSION_CODE:-75}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Publish to GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: "Release ${{ steps.version.outputs.version_name }} (build ${{ steps.version.outputs.version_code }})"
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Auto-update version.json
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n 1)
-          VERSION_NAME="${GITHUB_REF_NAME#v}"
-          APK_URL="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/app-release.apk"
+          VERSION_CODE="${{ steps.version.outputs.version_code }}"
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          TAG_NAME="${{ steps.version.outputs.tag_name }}"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/app-release.apk"
 
           git fetch origin main
           git checkout -B main origin/main
 
           cat <<EOF > version.json
           {
-            "versionCode": ${VERSION_CODE:-1},
+            "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
             "apkUrl": "${APK_URL}",
-            "releaseNotes": "Naya update ${VERSION_NAME} available hai."
+            "releaseNotes": "Naya update ${VERSION_NAME} (build ${VERSION_CODE}) available hai."
           }
           EOF
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add version.json
-          git commit -m "chore: update version.json for ${GITHUB_REF_NAME}" || exit 0
+          git commit -m "chore: update version.json for ${TAG_NAME}" || exit 0
           git push origin main

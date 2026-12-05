@@ -103,6 +103,26 @@ fun AiStudioHomeShelf(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item(key = "studio_find_this_vibe") {
+                StudioShortcutTile(
+                    title = "Find This Vibe",
+                    subtitle = "Emotion & mood discovery",
+                    iconRes = R.drawable.sparks,
+                    colors = listOf(Color(0xFF6366F1), Color(0xFFEC4899)),
+                    tag = "home_open_find_this_vibe",
+                    onClick = { navController.navigate(com.mochyy.mochymusic.ui.screens.vibe.ROUTE_FIND_THIS_VIBE) },
+                )
+            }
+            item(key = "studio_living_lock_screen") {
+                StudioShortcutTile(
+                    title = "Living Lock Screen",
+                    subtitle = "Music live wallpaper",
+                    iconRes = R.drawable.lock,
+                    colors = listOf(Color(0xFF0EA5E9), Color(0xFF6D28D9)),
+                    tag = "home_open_living_lock_screen",
+                    onClick = { navController.navigate(com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN) },
+                )
+            }
             item(key = "studio_assistant") {
                 StudioShortcutTile(
                     title = "AI Music DJ",

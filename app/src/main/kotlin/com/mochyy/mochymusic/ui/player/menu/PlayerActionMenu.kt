@@ -393,6 +393,34 @@ fun PlayerActionMenu(
                 if (onOpenRoute != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     MenuRow(
+                        icon = R.drawable.sparks,
+                        title = "Find This Vibe",
+                        enabled = currentMetadata != null,
+                        onClick = {
+                            val meta = currentMetadata
+                            onDismiss()
+                            onOpenRoute(
+                                com.mochyy.mochymusic.ui.screens.vibe.buildFindThisVibeRoute(
+                                    songId = meta?.id,
+                                    title = meta?.title,
+                                    artist = meta?.artists?.joinToString(", ") { it.name },
+                                    album = meta?.album?.title,
+                                    thumbnailUrl = meta?.thumbnailUrl,
+                                ),
+                            )
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    MenuRow(
+                        icon = R.drawable.lock,
+                        title = "Living Lock Screen",
+                        onClick = {
+                            onDismiss()
+                            onOpenRoute(com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN)
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    MenuRow(
                         icon = R.drawable.graphic_eq,
                         title = "3D Visualizer Studio",
                         onClick = {

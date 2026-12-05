@@ -248,6 +248,10 @@ private val SettingsIndex = listOf(
     SettingsEntry("AI & API Keys", "AI & API Keys", com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS, "ai byok api key gemini openai anthropic claude groq openrouter deepseek mistral perplexity custom base url model test connection"),
     SettingsEntry("AI Provider", "AI & API Keys", com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS, "gemini openai claude groq openrouter deepseek mistral perplexity custom openai compatible"),
 
+    // Living Lock Screen & Find This Vibe
+    SettingsEntry("Living Lock Screen", "Living Lock Screen", com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN, "living lock screen live wallpaper dream pulse cosmos ambient album amoled battery saver fps beat reaction"),
+    SettingsEntry("Find This Vibe", "Find This Vibe", com.mochyy.mochymusic.ui.screens.vibe.ROUTE_FIND_THIS_VIBE, "find this vibe ai emotion mood atmosphere energy discovery playlist"),
+
     // Permissions
     SettingsEntry("Permissions", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "permissions notifications audio music files microphone alarms reminders exact alarm privacy"),
     SettingsEntry("Notifications permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "post notifications downloads alarms"),
@@ -583,6 +587,13 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                             iconRes = R.drawable.sparks,
                             selected = selected == com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS,
                             onClick = { open(com.mochyy.mochymusic.ui.screens.ai.ROUTE_AI_API_KEYS_SETTINGS) }
+                        )
+
+                        CategoryBubble(
+                            title = stringResource(R.string.living_lock_screen_title),
+                            iconRes = R.drawable.lock,
+                            selected = selected == com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN,
+                            onClick = { open(com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN) }
                         )
 
                         CategoryBubble(

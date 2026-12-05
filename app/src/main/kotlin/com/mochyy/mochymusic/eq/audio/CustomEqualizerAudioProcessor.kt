@@ -70,6 +70,7 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             if (tailPending) drainTail()
             return
         }
+        inputEnded = false
         if (channels == 0) {
             if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
                 sampleRate = pendingFormat.sampleRate

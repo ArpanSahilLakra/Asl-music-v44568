@@ -56,6 +56,7 @@ class LoudnessAudioProcessor(private val service: AudioFxService) : AudioProcess
     override fun queueInput(inputBuffer: ByteBuffer) {
         val bytes = inputBuffer.remaining()
         if (bytes == 0) return
+        inputEnded = false
         if (channels == 0) {
             if (pendingFormat != AudioProcessor.AudioFormat.NOT_SET) {
                 sampleRate = pendingFormat.sampleRate
