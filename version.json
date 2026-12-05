@@ -1,7 +1,7 @@
 {
-  "versionCode": 79,
-  "versionName": "1.0.2",
-  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.0.2-b79/app-release.apk",
-  "releaseNotes": "ASL Beats 1.0.2 (build 79): Fixed APK installer permission, improved remote control stability, and fixed update checker bugs.",
+  "versionCode": 80,
+  "versionName": "1.0.3",
+  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.0.3-b80/app-release.apk",
+  "releaseNotes": "ASL Beats 1.0.3 (build 80): Added Supabase Edge Function AI integration, updated version, and bug fixes.",
   "forceUpdate": false
 }
