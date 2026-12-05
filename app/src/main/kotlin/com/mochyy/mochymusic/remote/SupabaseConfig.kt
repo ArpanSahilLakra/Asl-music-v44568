@@ -31,7 +31,7 @@ object SupabaseConfig {
     val SUPABASE_PUBLISHABLE_KEY: String
         get() = BuildConfig.SUPABASE_PUBLISHABLE_KEY
             .trim()
-            .takeIf { it.isNotBlank() && it != PLACEHOLDER_PUBLISHABLE_KEY }
+            .takeIf { it.isNotBlank() && !it.startsWith("YOUR_SUPABASE", ignoreCase = true) }
             ?: PLACEHOLDER_PUBLISHABLE_KEY
 
     val isConfigured: Boolean
@@ -42,6 +42,6 @@ object SupabaseConfig {
                 !url.contains("YOUR_PROJECT_ID", ignoreCase = true) &&
                 !url.contains("YOUR_SUPABASE_URL", ignoreCase = true) &&
                 key.isNotBlank() &&
-                key != PLACEHOLDER_PUBLISHABLE_KEY
+                !key.startsWith("YOUR_SUPABASE", ignoreCase = true)
         }
 }

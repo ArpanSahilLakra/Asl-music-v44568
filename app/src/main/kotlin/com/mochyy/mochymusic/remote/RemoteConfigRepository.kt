@@ -108,7 +108,7 @@ class RemoteConfigRepository @Inject constructor(
     private val _privacyConsentLoaded = MutableStateFlow(false)
     val privacyConsentLoaded: StateFlow<Boolean> = _privacyConsentLoaded.asStateFlow()
 
-    private val _privacyConsentAccepted = MutableStateFlow(false)
+    private val _privacyConsentAccepted = MutableStateFlow(true)
     val privacyConsentAccepted: StateFlow<Boolean> = _privacyConsentAccepted.asStateFlow()
 
     private val _userState = MutableStateFlow(readFastUserState(context))
@@ -173,7 +173,7 @@ class RemoteConfigRepository @Inject constructor(
         if (prefs != null) {
             _dismissedOptionalUpdateVersion.value = prefs[DismissedOptionalUpdateVersionKey] ?: 0
             _seenAnnouncementIds.value = prefs[SeenAnnouncementIdsKey] ?: emptySet()
-            _privacyConsentAccepted.value = prefs[RemotePrivacyAcceptedKey] ?: false
+            _privacyConsentAccepted.value = prefs[RemotePrivacyAcceptedKey] ?: true
 
             val loadedDismissedDm = prefs[DismissedDirectMessageIdsKey] ?: emptySet()
             val loadedPendingAck = prefs[PendingAckDirectMessageIdsKey] ?: emptySet()
@@ -885,6 +885,7 @@ class RemoteConfigRepository @Inject constructor(
                 readTimeout = TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("apikey", apiKey)
+                setRequestProperty("Authorization", "Bearer $apiKey")
             }
             try {
                 if (connection.responseCode !in 200..299) {
@@ -915,6 +916,7 @@ class RemoteConfigRepository @Inject constructor(
                 readTimeout = TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("apikey", apiKey)
+                setRequestProperty("Authorization", "Bearer $apiKey")
                 setRequestProperty("Content-Type", "application/json")
             }
             try {
