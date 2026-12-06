@@ -113,6 +113,26 @@ data class RemoteAdConfig(
     @SerialName("rewarded_unit_id") val rewardedUnitId: String = "",
     @SerialName("app_open_gap_minutes") val appOpenGapMinutes: Int = 0,
     @SerialName("native_every_n_items") val nativeEveryNItems: Int = 0,
+    @SerialName("ad_source") val adSource: String = "admob",
+)
+
+@Serializable
+data class RemoteCustomAd(
+    @Serializable(with = FlexibleIdSerializer::class)
+    @SerialName("id") val id: String,
+    @SerialName("placement") val placement: String = "banner",
+    @SerialName("title") val title: String,
+    @SerialName("body") val body: String? = null,
+    @SerialName("image_url") val imageUrl: String? = null,
+    @SerialName("link_url") val linkUrl: String? = null,
+    @SerialName("button_text") val buttonText: String? = null,
+    @SerialName("weight") val weight: Int = 1,
+    @SerialName("active") val active: Boolean = true,
+    @SerialName("starts_at") val startsAt: String? = null,
+    @SerialName("ends_at") val endsAt: String? = null,
+    @SerialName("impressions") val impressions: Long = 0L,
+    @SerialName("clicks") val clicks: Long = 0L,
+    @SerialName("created_at") val createdAt: String? = null,
 )
 
 @Serializable
@@ -224,6 +244,7 @@ data class RemoteConfigSnapshot(
     val featureFlags: List<RemoteFeatureFlag> = emptyList(),
     val homeItems: List<RemoteHomeItem> = emptyList(),
     val announcements: List<RemoteAnnouncement> = emptyList(),
+    val customAds: List<RemoteCustomAd> = emptyList(),
     val fetchedAtEpochMs: Long = 0L,
 ) {
     fun isFreshWithin24Hours(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -290,6 +311,31 @@ data class RemoteConfigSnapshot(
                 !isTimestampPassed(ann.endsAt, nowInstant) &&
                 (ann.title.isNotBlank() || ann.displayMessage.isNotBlank())
         }
+
+    fun customAdsFor(
+        placement: String,
+        now: Instant = Instant.now(),
+    ): List<RemoteCustomAd> =
+        customAds.filter { ad ->
+            ad.id.isNotBlank() &&
+                ad.active &&
+                ad.placement.equals(placement, ignoreCase = true) &&
+                !isTimestampInFuture(ad.startsAt, now) &&
+                !isTimestampPassed(ad.endsAt, now)
+        }
+
+    fun pickWeighted(list: List<RemoteCustomAd>): RemoteCustomAd? {
+        if (list.isEmpty()) return null
+        if (list.size == 1) return list.first()
+        val totalWeight = list.sumOf { it.weight.coerceIn(1, 100) }
+        if (totalWeight <= 0) return list.random()
+        var roll = kotlin.random.Random.nextInt(totalWeight)
+        for (ad in list) {
+            roll -= ad.weight.coerceIn(1, 100)
+            if (roll < 0) return ad
+        }
+        return list.last()
+    }
 
     companion object {
         const val FRESHNESS_WINDOW_MS = 24L * 60L * 60L * 1000L

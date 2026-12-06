@@ -475,4 +475,6 @@
     <string name="feedback_privacy_accept">Accept</string>
     <string name="feedback_privacy_policy">Privacy policy</string>
     <string name="feedback_privacy_icon_desc">Privacy notice</string>
+    <string name="custom_ad_label">Ad</string>
+    <string name="custom_ad_default_cta">Learn More</string>
 </resources>

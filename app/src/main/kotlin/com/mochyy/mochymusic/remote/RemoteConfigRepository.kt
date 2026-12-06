@@ -79,6 +79,12 @@ private data class SendFeedbackRpcPayload(
     @SerialName("p_device") val device: String,
 )
 
+@Serializable
+private data class TrackAdRpcPayload(
+    @SerialName("p_ad_id") val adId: String,
+    @SerialName("p_event") val event: String,
+)
+
 @Singleton
 class RemoteConfigRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -145,6 +151,7 @@ class RemoteConfigRepository @Inject constructor(
     private var usageCounters = RemoteUsageCounters()
     private var dismissedDirectMessageIds: Set<String> = emptySet()
     private var pendingAckMessageIds: Set<String> = emptySet()
+    private val recordedAdImpressionIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     private var periodicHeartbeatJob: Job? = null
     private var deferredPlayPauseJob: Job? = null
@@ -719,14 +726,20 @@ class RemoteConfigRepository @Inject constructor(
                 json.decodeFromString<List<RemoteAnnouncement>>(body)
             }
         }
+        val customAdsDeferred = async(Dispatchers.IO) {
+            httpGetJson("$baseUrl/rest/v1/custom_ads?select=*&order=created_at.desc", apiKey)?.let { body ->
+                json.decodeFromString<List<RemoteCustomAd>>(body)
+            }
+        }
 
         val appConfig = runCatching { appConfigDeferred.await() }.getOrNull()
         val adConfig = runCatching { adConfigDeferred.await() }.getOrNull()
         val flags = runCatching { flagsDeferred.await() }.getOrNull()
         val homeItems = runCatching { homeItemsDeferred.await() }.getOrNull()
         val announcements = runCatching { announcementsDeferred.await() }.getOrNull()
+        val customAds = runCatching { customAdsDeferred.await() }.getOrNull()
 
-        if (appConfig == null && adConfig == null && flags == null && homeItems == null && announcements == null) {
+        if (appConfig == null && adConfig == null && flags == null && homeItems == null && announcements == null && customAds == null) {
             return@supervisorScope null
         }
 
@@ -738,6 +751,7 @@ class RemoteConfigRepository @Inject constructor(
             featureFlags = flags ?: previous.featureFlags,
             homeItems = homeItems ?: previous.homeItems,
             announcements = announcements ?: previous.announcements,
+            customAds = customAds ?: previous.customAds,
             fetchedAtEpochMs = fetchedAt,
         )
     }
@@ -873,6 +887,33 @@ class RemoteConfigRepository @Inject constructor(
                 FeedbackResult.Sent
             }
         }
+
+    fun recordCustomAdImpression(id: String) {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) return
+        if (!recordedAdImpressionIds.add(trimmedId)) return
+        trackCustomAdEvent(adId = trimmedId, event = "impression")
+    }
+
+    fun recordCustomAdClick(id: String) {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) return
+        trackCustomAdEvent(adId = trimmedId, event = "click")
+    }
+
+    private fun trackCustomAdEvent(adId: String, event: String) {
+        scope.launch(Dispatchers.IO) {
+            if (!_privacyConsentAccepted.value || !SupabaseConfig.isConfigured) return@launch
+            runCatching {
+                val payload = json.encodeToString(TrackAdRpcPayload(adId = adId, event = event))
+                httpPostRpc(
+                    urlString = "${SupabaseConfig.SUPABASE_URL}/rest/v1/rpc/track_ad",
+                    apiKey = SupabaseConfig.SUPABASE_PUBLISHABLE_KEY,
+                    jsonBody = payload,
+                )
+            }
+        }
+    }
 
     /**
      * Sends ONLY the `apikey` header (no `Authorization` header) with a 10-second timeout.

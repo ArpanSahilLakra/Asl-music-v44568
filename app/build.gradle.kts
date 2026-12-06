@@ -15,8 +15,8 @@ android {
         applicationId = "com.mochyy.mochymusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 83
-        versionName = "1.0.6"
+        versionCode = 84
+        versionName = "1.0.7"
 
         manifestPlaceholders["discordRedirectScheme"] = "aslbeats"
 

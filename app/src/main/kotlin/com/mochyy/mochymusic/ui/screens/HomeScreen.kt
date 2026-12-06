@@ -1295,6 +1295,12 @@ fun HomeScreen(
             }
 
             val homeGlassState = remember { GlassState() }
+            val homeRemoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+            val homeRemoteSnapshot = homeRemoteRepo?.snapshot?.collectAsState()?.value
+            val homeNativeEveryN = com.mochyy.mochymusic.remote.RemoteAdPolicy.effectiveNativeEveryNItems(
+                homeRemoteSnapshot?.adConfig ?: com.mochyy.mochymusic.remote.RemoteAdConfig(),
+                defaultItems = 3,
+            )
 
             Box(
                 modifier = Modifier
@@ -1418,7 +1424,7 @@ fun HomeScreen(
                 }
 
                 // nothing but bones while the launch intro plays; the rows reveal once it lands
-                if (!launchHold) homeSections.forEach { section ->
+                if (!launchHold) homeSections.forEachIndexed { sectionIndex, section ->
                     when (section) {
                         HomeSection.SpeedDial -> {
                             speedDialItems.takeIf { it.isNotEmpty() }?.let { items ->
@@ -1718,6 +1724,14 @@ fun HomeScreen(
 
                     item(key = "section_spacer_${section.id}", contentType = "spacer") {
                         Spacer(modifier = Modifier.height(34.dp))
+                    }
+
+                    if (homeNativeEveryN > 0 && (sectionIndex + 1) % homeNativeEveryN == 0) {
+                        item(key = "remote_native_ad_${section.id}", contentType = "ad_native") {
+                            com.mochyy.mochymusic.ui.component.RemoteNativeAdSlot(
+                                slotKey = "home_${section.id}",
+                            )
+                        }
                     }
                 }
 
