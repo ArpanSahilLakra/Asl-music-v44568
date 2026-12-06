@@ -30,3 +30,20 @@ fun Context.isInternetConnected(): Boolean {
     val networkCapabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
     return networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
 }
+
+/**
+ * Opens standard Android share sheet (Intent.ACTION_SEND + Intent.createChooser).
+ */
+fun Context.shareText(subject: String, text: String) {
+    val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        if (subject.isNotBlank()) {
+            putExtra(android.content.Intent.EXTRA_SUBJECT, subject)
+        }
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    val chooser = android.content.Intent.createChooser(sendIntent, subject.ifBlank { null }).apply {
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    startActivity(chooser)
+}

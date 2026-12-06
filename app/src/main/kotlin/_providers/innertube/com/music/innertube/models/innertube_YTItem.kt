@@ -47,7 +47,7 @@ data class SongItem(
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
 
     override val shareLink: String
-        get() = "https://music.youtube.com/watch?v=$id"
+        get() = "https://arpansahillakra.github.io/open.html?v=$id"
 }
 
 @Serializable

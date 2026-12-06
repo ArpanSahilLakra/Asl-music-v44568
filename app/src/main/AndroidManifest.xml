@@ -202,6 +202,17 @@
                 <data android:mimeType="application/ogg" />
             </intent-filter>
 
+            <!-- App Links for sharing songs -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="arpansahillakra.github.io"
+                    android:pathPrefix="/open" />
+            </intent-filter>
+
         </activity>
 
         <!-- the launcher icons: MainActivity is enabled by default for emulator/launcher compatibility -->

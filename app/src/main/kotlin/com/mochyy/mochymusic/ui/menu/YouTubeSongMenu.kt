@@ -67,6 +67,7 @@ import com.mochyy.mochymusic.constants.ListThumbnailSize
 import com.mochyy.mochymusic.constants.ThumbnailCornerRadius
 import com.mochyy.mochymusic.db.entities.SpeedDialItem
 import com.mochyy.mochymusic.db.entities.SongEntity
+import com.mochyy.mochymusic.extensions.shareText
 import com.mochyy.mochymusic.extensions.toMediaItem
 import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.models.toMediaMetadata
@@ -319,7 +320,14 @@ fun YouTubeSongMenu(
                         },
                         onClick = {
                             onDismiss()
-                            com.mochyy.mochymusic.ui.player.share.song.SongShare.open(song.toMediaMetadata())
+                            val artistsStr = song.artists.joinToString(", ") { it.name }
+                            val title = song.title
+                            val shareBody = if (artistsStr.isNotBlank()) {
+                                "$title - $artistsStr\nhttps://arpansahillakra.github.io/open.html?v=${song.id}"
+                            } else {
+                                "$title\nhttps://arpansahillakra.github.io/open.html?v=${song.id}"
+                            }
+                            context.shareText(title, shareBody)
                         }
                     ),
                     song.album?.let { album ->

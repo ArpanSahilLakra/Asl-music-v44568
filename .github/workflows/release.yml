@@ -154,14 +154,14 @@ jobs:
 
       - name: Sync version.json with live release
         run: |
-          export APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/app-release.apk"
-
           python3 - << 'EOF'
           import json, os
 
           version_code = int(os.environ["VERSION_CODE"])
           version_name = os.environ["VERSION_NAME"]
-          apk_url = os.environ["APK_URL"]
+          tag_name = os.environ.get("TAG_NAME", f"v{version_name}-b{version_code}")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          apk_url = os.environ.get("APK_URL") or f"https://github.com/{repo}/releases/download/{tag_name}/app-release.apk"
 
           data = {
               "versionCode": version_code,
@@ -187,4 +187,6 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          APK_URL: https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/app-release.apk
+          GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

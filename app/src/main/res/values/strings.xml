@@ -477,4 +477,9 @@
     <string name="feedback_privacy_icon_desc">Privacy notice</string>
     <string name="custom_ad_label">Ad</string>
     <string name="custom_ad_default_cta">Learn More</string>
+    <string name="share_asl_beats">Share ASL Beats</string>
+    <string name="share_asl_beats_title">ASL Beats</string>
+    <string name="share_asl_beats_message">Check out ASL Beats for streaming music without ads: %1$s</string>
+    <string name="download_link_not_available_yet">Download link not available yet</string>
+    <string name="player_not_ready_retry">Player is preparing. Retrying…</string>
 </resources>

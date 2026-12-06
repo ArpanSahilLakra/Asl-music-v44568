@@ -96,8 +96,8 @@ internal data class ShareLyricsLook(
 internal class SongShareSession(val song: MediaMetadata) {
     val share = ShareSong(song.title, song.artists.joinToString { it.name }, song.thumbnailUrl)
 
-    // youtube music by default; a song that only lives on this phone has no link to give
-    val link: String? = if (song.localUri != null || song.id.startsWith("LOCAL_")) null else "https://music.youtube.com/watch?v=${song.id}"
+    // song link for sharing; a song that only lives on this phone has no link to give
+    val link: String? = if (song.localUri != null || song.id.startsWith("LOCAL_")) null else "https://arpansahillakra.github.io/open.html?v=${song.id}"
 
     val durationMs: Long = song.duration.coerceAtLeast(0) * 1000L
 

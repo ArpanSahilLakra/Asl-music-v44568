@@ -385,6 +385,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (::navController.isInitialized) {
             handleDeepLinkIntent(intent, navController)
         } else {
@@ -1533,9 +1534,28 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (importSharedAudio(intent)) return
-        val uri = intent.data ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.toUri() ?: return
+        val extraText = intent.extras?.getString(Intent.EXTRA_TEXT)
+        val extractedUri = extraText?.let { text ->
+            val urlRegex = Regex("""https?://[^\s]+""")
+            val match = urlRegex.find(text)?.value
+            (match ?: text).toUri()
+        }
+        val uri = intent.data ?: extractedUri ?: return
         intent.data = null
         intent.removeExtra(Intent.EXTRA_TEXT)
+
+        // App Link for ASL Beats songs: https://arpansahillakra.github.io/open.html?v=<videoId>
+        val appLinkVideoRegex = Regex("^[A-Za-z0-9_-]{6,20}$")
+        val isAppLink = uri.host.equals("arpansahillakra.github.io", ignoreCase = true) ||
+            uri.pathSegments.firstOrNull()?.startsWith("open") == true
+        if (isAppLink) {
+            val v = uri.getQueryParameter("v")
+            if (v != null && appLinkVideoRegex.matches(v)) {
+                playSongByVideoId(v)
+            }
+            return
+        }
+
         val coroutineScope = lifecycle.coroutineScope
 
         when (val path = uri.pathSegments.firstOrNull()) {
@@ -1579,20 +1599,7 @@ class MainActivity : ComponentActivity() {
                 val playlistId = uri.getQueryParameter("list")
 
                 if (videoId != null) {
-                    coroutineScope.launch(Dispatchers.IO) {
-                        YouTube.queue(listOf(videoId), playlistId).onSuccess { queue ->
-                            withContext(Dispatchers.Main) {
-                                playerConnection?.playQueue(
-                                    YouTubeQueue(
-                                        WatchEndpoint(videoId = queue.firstOrNull()?.id, playlistId = playlistId),
-                                        queue.firstOrNull()?.toMediaMetadata()
-                                    )
-                                )
-                            }
-                        }.onFailure {
-                            reportException(it)
-                        }
-                    }
+                    playSongByVideoId(videoId, playlistId)
                 } else if (playlistId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
                         YouTube.queue(null, playlistId).onSuccess { queue ->
@@ -1610,6 +1617,42 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun playSongByVideoId(videoId: String, playlistId: String? = null, isRetry: Boolean = false) {
+        // Do not auto-play without the app being in foreground
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            return
+        }
+
+        val player = playerConnection
+        if (player == null || !player.service.isPlayerReady.value) {
+            if (!isRetry) {
+                val message = getString(R.string.player_not_ready_retry)
+                android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+                com.mochyy.mochymusic.ui.component.TopToaster.show(message)
+                lifecycle.coroutineScope.launch {
+                    kotlinx.coroutines.delay(1200L)
+                    playSongByVideoId(videoId, playlistId, isRetry = true)
+                }
+            }
+            return
+        }
+
+        lifecycle.coroutineScope.launch(Dispatchers.IO) {
+            YouTube.queue(listOf(videoId), playlistId).onSuccess { queue ->
+                withContext(Dispatchers.Main) {
+                    playerConnection?.playQueue(
+                        YouTubeQueue(
+                            WatchEndpoint(videoId = queue.firstOrNull()?.id, playlistId = playlistId),
+                            queue.firstOrNull()?.toMediaMetadata()
+                        )
+                    )
+                }
+            }.onFailure {
+                reportException(it)
             }
         }
     }
