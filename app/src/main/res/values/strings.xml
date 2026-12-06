@@ -454,4 +454,25 @@
     <string name="vibe_generate_playlist">Generate Playlist</string>
     <string name="vibe_save">Save Vibe</string>
     <string name="vibe_refresh">Refresh</string>
+
+    <!-- Send Feedback -->
+    <string name="send_feedback">Send Feedback</string>
+    <string name="feedback_category_prompt">What would you like to share?</string>
+    <string name="feedback_type_bug">Bug</string>
+    <string name="feedback_type_song_request">Song request</string>
+    <string name="feedback_type_idea">Idea</string>
+    <string name="feedback_message_label">Your message</string>
+    <string name="feedback_placeholder_bug">Describe the issue and how to reproduce it…</string>
+    <string name="feedback_placeholder_song_request">Tell us the song name and artist…</string>
+    <string name="feedback_placeholder_idea">Share your feature idea or suggestion…</string>
+    <string name="feedback_char_counter">%1$d / %2$d</string>
+    <string name="feedback_device_info_note">When you send feedback, your app version (%1$s, build %2$d) and phone model (%3$s) are included to help diagnose issues. No personal or account details are sent.</string>
+    <string name="feedback_sent_toast">Thanks! Your feedback was sent.</string>
+    <string name="feedback_daily_limit_toast">Daily feedback limit reached. Try again tomorrow.</string>
+    <string name="feedback_service_unavailable">Feedback service is unavailable right now.</string>
+    <string name="feedback_privacy_dialog_title">Privacy Notice</string>
+    <string name="feedback_privacy_dialog_body">ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse.</string>
+    <string name="feedback_privacy_accept">Accept</string>
+    <string name="feedback_privacy_policy">Privacy policy</string>
+    <string name="feedback_privacy_icon_desc">Privacy notice</string>
 </resources>

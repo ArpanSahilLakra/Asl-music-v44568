@@ -134,6 +134,7 @@ private val LocalizedSettingsTitles = mapOf(
     "Swipe left" to R.string.customise_swipe_left,
     "Swipe down anywhere to close" to R.string.customise_swipe_down_anywhere,
     "Open with your finger" to R.string.customise_swipe_up_follows,
+    "Send feedback" to R.string.send_feedback,
 )
 private val LocalizedSettingsPages = mapOf(
     "App behaviour" to R.string.settings_app_behaviour,
@@ -689,7 +690,7 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                         )
 
                         CategoryBubble(
-                            title = "Send feedback",
+                            title = stringResource(R.string.send_feedback),
                             iconRes = R.drawable.chat_msg,
                             selected = selected == ROUTE_SEND_FEEDBACK,
                             onClick = { open(ROUTE_SEND_FEEDBACK) }

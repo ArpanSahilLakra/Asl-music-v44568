@@ -1,6 +1,7 @@
 package com.mochyy.mochymusic.ui.screens.settings
 
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,9 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,10 +38,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,16 +54,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.mochyy.mochymusic.BuildConfig
 import com.mochyy.mochymusic.LocalPlayerAwareWindowInsets
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.remote.FeedbackResult
 import com.mochyy.mochymusic.remote.FeedbackType
 import com.mochyy.mochymusic.remote.LocalRemoteConfigRepository
 import com.mochyy.mochymusic.remote.RemoteConfigRepository
+import com.mochyy.mochymusic.remote.SupabaseConfig
+import com.mochyy.mochymusic.remote.openExternalUrlSafely
 import kotlinx.coroutines.launch
 
 const val ROUTE_SEND_FEEDBACK = "send_feedback"
@@ -71,7 +81,14 @@ fun SendFeedbackScreen(
     navController: NavController,
 ) {
     val repository = LocalRemoteConfigRepository.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val privacyConsentAccepted = if (repository != null) {
+        repository.privacyConsentAccepted.collectAsStateWithLifecycle().value
+    } else {
+        true
+    }
 
     var selectedTypeName by rememberSaveable { mutableStateOf(FeedbackType.BUG.name) }
     val selectedType = remember(selectedTypeName) {
@@ -79,16 +96,125 @@ fun SendFeedbackScreen(
     }
     var message by rememberSaveable { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf<String?>(null) }
-    var statusIsSuccess by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showPrivacyDialog by remember { mutableStateOf(!privacyConsentAccepted) }
+    var pendingSubmitAfterConsent by remember { mutableStateOf(false) }
 
     val phoneModel = remember { Build.MODEL?.trim().orEmpty().ifBlank { "Android" } }
     val maxChars = RemoteConfigRepository.MAX_FEEDBACK_LENGTH
 
+    fun submitFeedback() {
+        if (isSubmitting || message.isBlank()) return
+        if (repository == null) {
+            errorMessage = context.getString(R.string.feedback_service_unavailable)
+            return
+        }
+        if (!repository.privacyConsentAccepted.value) {
+            pendingSubmitAfterConsent = true
+            showPrivacyDialog = true
+            return
+        }
+
+        isSubmitting = true
+        errorMessage = null
+        scope.launch {
+            when (val result = repository.sendFeedback(selectedType, message)) {
+                FeedbackResult.Sent -> {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.feedback_sent_toast),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    message = ""
+                    isSubmitting = false
+                    navController.navigateUp()
+                    return@launch
+                }
+                FeedbackResult.DailyLimitReached -> {
+                    val limitText = context.getString(R.string.feedback_daily_limit_toast)
+                    Toast.makeText(context, limitText, Toast.LENGTH_LONG).show()
+                    errorMessage = limitText
+                }
+                is FeedbackResult.Error -> {
+                    errorMessage = result.message
+                }
+            }
+            isSubmitting = false
+        }
+    }
+
+    if (showPrivacyDialog && !privacyConsentAccepted && repository != null) {
+        AlertDialog(
+            onDismissRequest = {
+                pendingSubmitAfterConsent = false
+                showPrivacyDialog = false
+            },
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.security),
+                    contentDescription = stringResource(R.string.feedback_privacy_icon_desc),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.feedback_privacy_dialog_title),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.feedback_privacy_dialog_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { openExternalUrlSafely(context, SupabaseConfig.PRIVACY_POLICY_URL) },
+                        modifier = Modifier.testTag("feedback_privacy_policy_button"),
+                    ) {
+                        Text(stringResource(R.string.feedback_privacy_policy))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        repository.acceptPrivacyNotice()
+                        showPrivacyDialog = false
+                        if (pendingSubmitAfterConsent) {
+                            pendingSubmitAfterConsent = false
+                            submitFeedback()
+                        }
+                    },
+                    modifier = Modifier.testTag("feedback_privacy_accept_button"),
+                ) {
+                    Text(stringResource(R.string.feedback_privacy_accept))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingSubmitAfterConsent = false
+                        showPrivacyDialog = false
+                    },
+                    modifier = Modifier.testTag("feedback_privacy_cancel_button"),
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Send feedback", fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Text(
+                        text = stringResource(R.string.send_feedback),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(
                         onClick = { navController.navigateUp() },
@@ -96,7 +222,7 @@ fun SendFeedbackScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.back_button_desc),
                         )
                     }
                 },
@@ -120,7 +246,7 @@ fun SendFeedbackScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = "What would you like to share?",
+                    text = stringResource(R.string.feedback_category_prompt),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -130,13 +256,18 @@ fun SendFeedbackScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FeedbackType.entries.forEach { type ->
+                        val chipLabel = when (type) {
+                            FeedbackType.BUG -> stringResource(R.string.feedback_type_bug)
+                            FeedbackType.SONG_REQUEST -> stringResource(R.string.feedback_type_song_request)
+                            FeedbackType.IDEA -> stringResource(R.string.feedback_type_idea)
+                        }
                         FilterChip(
                             selected = selectedType == type,
                             onClick = {
                                 selectedTypeName = type.name
-                                statusText = null
+                                errorMessage = null
                             },
-                            label = { Text(type.label) },
+                            label = { Text(chipLabel) },
                             modifier = Modifier.testTag("feedback_type_${type.rpcValue}"),
                         )
                     }
@@ -145,18 +276,16 @@ fun SendFeedbackScreen(
                 OutlinedTextField(
                     value = message,
                     onValueChange = { updated ->
-                        if (updated.length <= maxChars) {
-                            message = updated
-                            statusText = null
-                        }
+                        message = updated.take(maxChars)
+                        errorMessage = null
                     },
-                    label = { Text("Your message") },
+                    label = { Text(stringResource(R.string.feedback_message_label)) },
                     placeholder = {
                         Text(
                             when (selectedType) {
-                                FeedbackType.BUG -> "Describe the issue and how to reproduce it..."
-                                FeedbackType.SONG_REQUEST -> "Tell us the song name and artist..."
-                                FeedbackType.IDEA -> "Share your feature idea or suggestion..."
+                                FeedbackType.BUG -> stringResource(R.string.feedback_placeholder_bug)
+                                FeedbackType.SONG_REQUEST -> stringResource(R.string.feedback_placeholder_song_request)
+                                FeedbackType.IDEA -> stringResource(R.string.feedback_placeholder_idea)
                             }
                         )
                     },
@@ -167,7 +296,13 @@ fun SendFeedbackScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
                         ) {
-                            Text("${message.length} / $maxChars")
+                            Text(
+                                text = stringResource(
+                                    R.string.feedback_char_counter,
+                                    message.length,
+                                    maxChars,
+                                )
+                            )
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -195,20 +330,21 @@ fun SendFeedbackScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "When you send feedback, your app version (${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE}) and phone model ($phoneModel) are included to help diagnose issues. No personal or account details are sent.",
+                            text = stringResource(
+                                R.string.feedback_device_info_note,
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE,
+                                phoneModel,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
 
-                statusText?.let { notice ->
+                errorMessage?.let { error ->
                     Surface(
-                        color = if (statusIsSuccess) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
-                        },
+                        color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -220,77 +356,58 @@ fun SendFeedbackScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = if (statusIsSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                imageVector = Icons.Rounded.Warning,
                                 contentDescription = null,
-                                tint = if (statusIsSuccess) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                },
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = notice,
+                                text = error,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (statusIsSuccess) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                },
+                                color = MaterialTheme.colorScheme.onErrorContainer,
                             )
                         }
                     }
                 }
 
-                Button(
-                    onClick = {
-                        if (isSubmitting) return@Button
-                        if (repository == null) {
-                            statusIsSuccess = false
-                            statusText = "Feedback service is unavailable right now."
-                            return@Button
-                        }
-                        isSubmitting = true
-                        statusText = null
-                        scope.launch {
-                            when (val result = repository.sendFeedback(selectedType, message)) {
-                                FeedbackResult.Sent -> {
-                                    statusIsSuccess = true
-                                    statusText = "Thanks! Your feedback was sent."
-                                    message = ""
-                                }
-                                FeedbackResult.DailyLimitReached -> {
-                                    statusIsSuccess = false
-                                    statusText = "Could not send now, try again tomorrow"
-                                }
-                                is FeedbackResult.Error -> {
-                                    statusIsSuccess = false
-                                    statusText = result.message
-                                }
-                            }
-                            isSubmitting = false
-                        }
-                    },
-                    enabled = !isSubmitting && message.trim().isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("send_feedback_submit_button"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Send feedback")
+                    OutlinedButton(
+                        onClick = { navController.navigateUp() },
+                        enabled = !isSubmitting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("send_feedback_cancel_button"),
+                    ) {
+                        Text(stringResource(R.string.cancel))
+                    }
+
+                    Button(
+                        onClick = { submitFeedback() },
+                        enabled = !isSubmitting && message.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("send_feedback_submit_button"),
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.send))
+                        }
                     }
                 }
 
