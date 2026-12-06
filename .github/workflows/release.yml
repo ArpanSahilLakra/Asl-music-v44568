@@ -154,10 +154,7 @@ jobs:
 
       - name: Sync version.json with live release
         run: |
-          VERSION_NAME="${{ steps.version.outputs.version_name }}"
-          VERSION_CODE="${{ steps.version.outputs.version_code }}"
-          TAG_NAME="${{ steps.version.outputs.tag_name }}"
-          APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/app-release.apk"
+          export APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/app-release.apk"
 
           python3 - << 'EOF'
           import json, os
