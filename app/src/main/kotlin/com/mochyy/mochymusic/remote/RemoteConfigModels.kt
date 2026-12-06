@@ -87,6 +87,7 @@ data class RemoteAppConfig(
     @SerialName("maintenance_message") val maintenanceMessage: String = "",
     @SerialName("min_version_code") val minVersionCode: Int = 0,
     @SerialName("latest_version_code") val latestVersionCode: Int = 0,
+    @SerialName("latest_version_name") val latestVersionName: String = "",
     @SerialName("changelog") val changelog: String = "",
     @SerialName("download_url") val downloadUrl: String = "",
 )

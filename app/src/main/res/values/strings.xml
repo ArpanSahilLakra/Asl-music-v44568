@@ -482,4 +482,23 @@
     <string name="share_asl_beats_message">Check out ASL Beats for streaming music without ads: %1$s</string>
     <string name="download_link_not_available_yet">Download link not available yet</string>
     <string name="player_not_ready_retry">Player is preparing. Retrying…</string>
+    <string name="remote_update_available_title">Update Available</string>
+    <string name="remote_update_required_title">Update Required</string>
+    <string name="remote_update_required_desc">Please update ASL Beats to the latest version to continue.</string>
+    <string name="remote_update_default_changelog">A newer version of ASL Beats is ready to download.</string>
+    <string name="remote_update_whats_new">What\'s New</string>
+    <string name="remote_update_download_button">Download</string>
+    <string name="remote_update_later_button">Later</string>
+    <string name="remote_update_checking">Checking…</string>
+    <string name="remote_update_check_again">Check Again</string>
+    <string name="remote_update_downloading">Downloading update…</string>
+    <string name="remote_update_downloading_percent">Downloading… %1$d%%</string>
+    <string name="remote_update_verifying">Verifying update…</string>
+    <string name="remote_update_install_permission_needed">Allow installing unknown apps to continue updating</string>
+    <string name="remote_update_fallback_browser">Opening update in browser…</string>
+    <string name="remote_update_fallback_invalid_url">Opening download link in browser…</string>
+    <string name="remote_update_fallback_verification_failed">Could not verify update. Opening in browser…</string>
+    <string name="remote_update_fallback_no_permission">Install permission needed. Opening in browser…</string>
+    <string name="remote_update_fallback_download_failed">In-app download failed. Opening in browser…</string>
+    <string name="remote_update_open_link_failed">Could not open link</string>
 </resources>

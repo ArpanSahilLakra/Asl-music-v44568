@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import com.mochyy.mochymusic.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -231,6 +232,212 @@ fun isNewerThanInstalled(candidateVersionText: String): Boolean {
     return candidate > installed
 }
 
+private const val AllowedReleaseHost = "github.com"
+private const val AllowedReleasePathPrefix = "/$GithubOwner/$GithubRepo/releases/"
+private const val MaxHttpRedirects = 8
+
+/**
+ * Returns true only for HTTPS URLs pointing to this app's GitHub releases
+ * (`https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/...`).
+ */
+fun isAllowedReleaseDownloadUrl(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    return runCatching {
+        val uri = android.net.Uri.parse(trimmed)
+        val path = uri.encodedPath ?: uri.path ?: return@runCatching false
+        uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host.equals(AllowedReleaseHost, ignoreCase = true) &&
+            uri.userInfo == null &&
+            path.startsWith(AllowedReleasePathPrefix) &&
+            !path.contains("..") &&
+            !path.contains("\\")
+    }.getOrDefault(false)
+}
+
+private fun openHttpsFollowingRedirects(initialUrl: String): HttpURLConnection {
+    var currentUrl = initialUrl
+    var redirects = 0
+    while (true) {
+        val parsed = URL(currentUrl)
+        if (!parsed.protocol.equals("https", ignoreCase = true)) {
+            error("Refused non-HTTPS download URL")
+        }
+        val connection = (parsed.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "mochy-android")
+            setRequestProperty("Accept", "application/octet-stream, */*")
+        }
+        val code = connection.responseCode
+        if (code in listOf(
+                HttpURLConnection.HTTP_MOVED_PERM,
+                HttpURLConnection.HTTP_MOVED_TEMP,
+                HttpURLConnection.HTTP_SEE_OTHER,
+                307,
+                308,
+            )
+        ) {
+            val location = connection.getHeaderField("Location")
+            connection.disconnect()
+            if (location.isNullOrBlank()) {
+                error("Redirect missing Location header (HTTP $code)")
+            }
+            if (++redirects > MaxHttpRedirects) {
+                error("Too many HTTP redirects")
+            }
+            currentUrl = URL(parsed, location).toString()
+            continue
+        }
+        if (code !in 200..299) {
+            connection.disconnect()
+            error("Update server returned HTTP $code")
+        }
+        return connection
+    }
+}
+
+suspend fun downloadApkFromUrl(
+    context: Context,
+    apkUrl: String,
+    fileName: String = "asl-beats-update.apk",
+    onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
+): Result<File> = withContext(Dispatchers.IO) {
+    if (!isAllowedReleaseDownloadUrl(apkUrl)) {
+        return@withContext Result.failure(IllegalArgumentException("Disallowed update download URL"))
+    }
+    var connection: HttpURLConnection? = null
+    var target: File? = null
+    try {
+        clearDownloadedApks(context)
+        val dir = getDownloadedApksDir(context)
+        if (!dir.exists()) dir.mkdirs()
+        val outputFile = File(dir, fileName)
+        target = outputFile
+        if (outputFile.exists()) outputFile.delete()
+
+        connection = openHttpsFollowingRedirects(apkUrl)
+        val total = connection.contentLengthLong.takeIf { it > 0L } ?: -1L
+
+        withContext(Dispatchers.Main) {
+            onProgress(0f, 0L, total)
+        }
+
+        connection.inputStream.use { input ->
+            outputFile.outputStream().use { output ->
+                val buffer = ByteArray(32 * 1024)
+                var written = 0L
+                var lastReportMs = 0L
+                while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    output.write(buffer, 0, read)
+                    written += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportMs >= 100L || (total > 0L && written >= total)) {
+                        lastReportMs = now
+                        val progress = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                        withContext(Dispatchers.Main) {
+                            onProgress(progress, written, total)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!outputFile.exists() || outputFile.length() <= 0L) {
+            outputFile.delete()
+            return@withContext Result.failure(IllegalStateException("Downloaded APK is empty"))
+        }
+
+        withContext(Dispatchers.Main) {
+            onProgress(1f, outputFile.length(), total.takeIf { it > 0L } ?: outputFile.length())
+        }
+        Result.success(outputFile)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        target?.let { runCatching { if (it.exists()) it.delete() } }
+        throw e
+    } catch (e: Exception) {
+        target?.let { runCatching { if (it.exists()) it.delete() } }
+        Result.failure(e)
+    } finally {
+        connection?.disconnect()
+    }
+}
+
+/**
+ * Verifies that [apk] belongs to this app's package and its signing certificate(s)
+ * match the currently installed app.
+ */
+fun verifyApkSignatureMatchesInstalled(context: Context, apk: File): Boolean {
+    if (!apk.exists() || apk.length() <= 0L) return false
+    return runCatching {
+        val pm = context.packageManager
+        val installedInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                ),
+            )
+        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+        }
+
+        val archiveInfo = when {
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU -> {
+                pm.getPackageArchiveInfo(
+                    apk.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                    ),
+                )
+            }
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(
+                    apk.absolutePath,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+                )
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
+            }
+        } ?: return@runCatching false
+
+        if (archiveInfo.packageName != context.packageName) return@runCatching false
+
+        val installedCerts = extractCertSha256Set(installedInfo)
+        val archiveCerts = extractCertSha256Set(archiveInfo)
+        installedCerts.isNotEmpty() && installedCerts == archiveCerts
+    }.getOrDefault(false)
+}
+
+private fun extractCertSha256Set(packageInfo: android.content.pm.PackageInfo): Set<String> {
+    val signatures = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        val signingInfo = packageInfo.signingInfo ?: return emptySet()
+        val raw = signingInfo.apkContentsSigners
+        if (!raw.isNullOrEmpty()) raw else signingInfo.signingCertificateHistory ?: emptyArray()
+    } else {
+        @Suppress("DEPRECATION")
+        packageInfo.signatures ?: emptyArray()
+    }
+    if (signatures.isEmpty()) return emptySet()
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    return signatures.map { sig ->
+        md.reset()
+        md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+    }.toSet()
+}
+
 suspend fun downloadApk(
     context: Context,
     release: GithubRelease,
@@ -246,28 +453,27 @@ suspend fun downloadApk(
         }
         if (target.exists()) target.delete()
 
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "mochy-android")
-        }
-        val total = release.apkSizeBytes.takeIf { it > 0 }
-            ?: connection.contentLengthLong.takeIf { it > 0 }
-            ?: -1L
+        val connection = openHttpsFollowingRedirects(url)
+        try {
+            val total = release.apkSizeBytes.takeIf { it > 0 }
+                ?: connection.contentLengthLong.takeIf { it > 0 }
+                ?: -1L
 
-        connection.inputStream.use { input ->
-            target.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                var written = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    output.write(buffer, 0, read)
-                    written += read
-                    if (total > 0) onProgress((written.toFloat() / total).coerceIn(0f, 1f))
+            connection.inputStream.use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var written = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        written += read
+                        if (total > 0) onProgress((written.toFloat() / total).coerceIn(0f, 1f))
+                    }
                 }
             }
+        } finally {
+            connection.disconnect()
         }
         onProgress(1f)
         target
@@ -287,14 +493,26 @@ fun canInstallPackages(context: Context): Boolean =
     android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
         runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
+fun createInstallPermissionIntent(context: Context, newTask: Boolean = false): Intent =
+    Intent(
+        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+        android.net.Uri.parse("package:" + context.packageName),
+    ).apply {
+        if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
 fun requestInstallPermission(context: Context) {
     runCatching {
-        context.startActivity(
-            Intent(
-                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                android.net.Uri.parse("package:" + context.packageName),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        context.startActivity(createInstallPermissionIntent(context, newTask = true))
+    }
+}
+
+fun createInstallApkIntent(context: Context, apk: File, newTask: Boolean = false): Intent {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", apk)
+    return Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }
 
@@ -304,13 +522,7 @@ fun installApk(context: Context, apk: File): Boolean {
         return false
     }
     return runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", apk)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
+        context.startActivity(createInstallApkIntent(context, apk, newTask = true))
         true
     }.getOrDefault(false)
 }

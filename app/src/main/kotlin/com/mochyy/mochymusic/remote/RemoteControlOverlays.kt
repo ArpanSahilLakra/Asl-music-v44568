@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -48,15 +52,21 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,7 +77,21 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.core.updater.canInstallPackages
+import com.mochyy.mochymusic.core.updater.clearDownloadedApks
+import com.mochyy.mochymusic.core.updater.createInstallApkIntent
+import com.mochyy.mochymusic.core.updater.createInstallPermissionIntent
+import com.mochyy.mochymusic.core.updater.downloadApkFromUrl
+import com.mochyy.mochymusic.core.updater.downloadmanager.DownloadNotificationManager
+import com.mochyy.mochymusic.core.updater.formatBytes
+import com.mochyy.mochymusic.core.updater.isAllowedReleaseDownloadUrl
+import com.mochyy.mochymusic.core.updater.verifyApkSignatureMatchesInstalled
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 
 /**
@@ -83,7 +107,7 @@ fun openExternalUrlSafely(context: Context, rawUrl: String?): Boolean {
         context.startActivity(intent)
         true
     }.onFailure {
-        Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.remote_update_open_link_failed), Toast.LENGTH_SHORT).show()
     }.getOrDefault(false)
 }
 
@@ -97,6 +121,7 @@ fun RemoteControlOverlayHost(
     launchIntroDone: Boolean,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snapshot by repository.snapshot.collectAsState()
     val isRefreshing by repository.isRefreshing.collectAsState()
     val isHeartbeatRefreshing by repository.isHeartbeatRefreshing.collectAsState()
@@ -107,6 +132,180 @@ fun RemoteControlOverlayHost(
     val userState by repository.userState.collectAsState()
     val shortUserId by repository.shortUserId.collectAsState()
     val pendingDirectMessages by repository.pendingDirectMessages.collectAsState()
+
+    // In-app update download & installer state (kept at host root so ActivityResult callbacks survive dialog dismissal)
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var isVerifyingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var updateDownloadedBytes by remember { mutableLongStateOf(0L) }
+    var updateTotalBytes by remember { mutableLongStateOf(-1L) }
+    var activeApkFile by remember { mutableStateOf<File?>(null) }
+    var pendingPermissionUrl by remember { mutableStateOf<String?>(null) }
+    var pendingPermissionOptionalVersion by remember { mutableIntStateOf(0) }
+    var notificationInitialized by remember { mutableStateOf(false) }
+
+    // Clean up any leftover APK from a previous install on app startup
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            clearDownloadedApks(context)
+        }
+    }
+
+    fun cleanupDownloadedUpdate() {
+        val fileToDelete = activeApkFile
+        activeApkFile = null
+        pendingPermissionUrl = null
+        pendingPermissionOptionalVersion = 0
+        if (notificationInitialized) {
+            runCatching { DownloadNotificationManager.cancelNotification() }
+        }
+        coroutineScope.launch(Dispatchers.IO) {
+            fileToDelete?.let { runCatching { if (it.exists()) it.delete() } }
+            clearDownloadedApks(context)
+        }
+    }
+
+    fun fallbackToBrowser(downloadUrl: String, toastResId: Int, optionalVersionCode: Int? = null) {
+        cleanupDownloadedUpdate()
+        isDownloadingUpdate = false
+        isVerifyingUpdate = false
+        updateDownloadProgress = 0f
+        updateDownloadedBytes = 0L
+        updateTotalBytes = -1L
+        Toast.makeText(context, context.getString(toastResId), Toast.LENGTH_SHORT).show()
+        if (optionalVersionCode != null && optionalVersionCode > 0) {
+            repository.dismissOptionalUpdate(optionalVersionCode)
+        }
+        openExternalUrlSafely(context, downloadUrl)
+    }
+
+    val installApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        // Delete downloaded APK once user returns from the system package installer
+        cleanupDownloadedUpdate()
+    }
+
+    fun launchSystemInstaller(apkFile: File, downloadUrl: String, optionalVersionCode: Int?) {
+        val launched = runCatching {
+            val intent = createInstallApkIntent(context, apkFile, newTask = false)
+            installApkLauncher.launch(intent)
+            true
+        }.getOrDefault(false)
+
+        if (launched) {
+            if (notificationInitialized) {
+                runCatching { DownloadNotificationManager.cancelNotification() }
+            }
+            if (optionalVersionCode != null && optionalVersionCode > 0) {
+                repository.dismissOptionalUpdate(optionalVersionCode)
+            }
+        } else {
+            fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_browser, optionalVersionCode)
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val apk = activeApkFile
+        val url = pendingPermissionUrl
+        val optVersion = pendingPermissionOptionalVersion.takeIf { it > 0 }
+        pendingPermissionUrl = null
+        pendingPermissionOptionalVersion = 0
+
+        if (apk != null && apk.exists() && canInstallPackages(context)) {
+            launchSystemInstaller(apk, url.orEmpty(), optVersion)
+        } else if (!url.isNullOrBlank()) {
+            fallbackToBrowser(url, R.string.remote_update_fallback_no_permission, optVersion)
+        } else {
+            cleanupDownloadedUpdate()
+        }
+    }
+
+    fun startInAppUpdate(downloadUrl: String, versionLabel: String, optionalVersionCode: Int?) {
+        if (isDownloadingUpdate || isVerifyingUpdate) return
+
+        if (!isAllowedReleaseDownloadUrl(downloadUrl)) {
+            fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_invalid_url, optionalVersionCode)
+            return
+        }
+
+        val displayVersion = versionLabel.trim().ifBlank { "latest" }
+        runCatching {
+            DownloadNotificationManager.initialize(context.applicationContext)
+            notificationInitialized = true
+            DownloadNotificationManager.updateDownloadProgress(0, displayVersion)
+        }
+
+        isDownloadingUpdate = true
+        isVerifyingUpdate = false
+        updateDownloadProgress = 0f
+        updateDownloadedBytes = 0L
+        updateTotalBytes = -1L
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = coroutineScope.launch {
+            var lastNotifiedPercent = 0
+            val downloadResult = downloadApkFromUrl(
+                context = context,
+                apkUrl = downloadUrl,
+                onProgress = { progress, downloaded, total ->
+                    updateDownloadProgress = progress
+                    updateDownloadedBytes = downloaded
+                    updateTotalBytes = total
+                    val pct = (progress * 100).toInt().coerceIn(0, 100)
+                    if (notificationInitialized && pct != lastNotifiedPercent && (pct == 100 || pct - lastNotifiedPercent >= 5)) {
+                        lastNotifiedPercent = pct
+                        runCatching {
+                            DownloadNotificationManager.updateDownloadProgress(pct, displayVersion)
+                        }
+                    }
+                },
+            )
+
+            val apkFile = downloadResult.getOrNull()
+            if (apkFile == null || !apkFile.exists()) {
+                fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_download_failed, optionalVersionCode)
+                return@launch
+            }
+
+            isDownloadingUpdate = false
+            isVerifyingUpdate = true
+            val signatureValid = withContext(Dispatchers.IO) {
+                verifyApkSignatureMatchesInstalled(context, apkFile)
+            }
+            isVerifyingUpdate = false
+
+            if (!signatureValid) {
+                runCatching { apkFile.delete() }
+                fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_verification_failed, optionalVersionCode)
+                return@launch
+            }
+
+            activeApkFile = apkFile
+
+            if (canInstallPackages(context)) {
+                launchSystemInstaller(apkFile, downloadUrl, optionalVersionCode)
+            } else {
+                pendingPermissionUrl = downloadUrl
+                pendingPermissionOptionalVersion = optionalVersionCode ?: 0
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.remote_update_install_permission_needed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                val settingsLaunched = runCatching {
+                    installPermissionLauncher.launch(createInstallPermissionIntent(context, newTask = false))
+                    true
+                }.getOrDefault(false)
+                if (!settingsLaunched) {
+                    fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_no_permission, optionalVersionCode)
+                }
+            }
+        }
+    }
 
     // Re-evaluate ban expiry, 24h freshness, and announcement ends_at on resume and periodically
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -174,7 +373,18 @@ fun RemoteControlOverlayHost(
             changelog = snapshot.appConfig.changelog.trim(),
             downloadUrl = snapshot.appConfig.downloadUrl,
             isRefreshing = isRefreshing,
-            onDownload = { openExternalUrlSafely(context, snapshot.appConfig.downloadUrl) },
+            isDownloading = isDownloadingUpdate,
+            isVerifying = isVerifyingUpdate,
+            downloadProgress = updateDownloadProgress,
+            downloadedBytes = updateDownloadedBytes,
+            totalBytes = updateTotalBytes,
+            onDownload = {
+                startInAppUpdate(
+                    downloadUrl = snapshot.appConfig.downloadUrl,
+                    versionLabel = snapshot.appConfig.latestVersionName,
+                    optionalVersionCode = null,
+                )
+            },
             onRetry = { repository.triggerRefresh(force = true) },
         )
         return
@@ -204,19 +414,29 @@ fun RemoteControlOverlayHost(
     // Priority 6: Optional update popup (once per versionCode)
     if (snapshot.shouldShowOptionalUpdate(dismissedOptionalVersion, nowMs = nowMs)) {
         val latestVersionCode = snapshot.appConfig.latestVersionCode
+        val latestVersionName = snapshot.appConfig.latestVersionName
         val changelog = snapshot.appConfig.changelog.trim()
+        val isBusy = isDownloadingUpdate || isVerifyingUpdate
         AlertDialog(
-            onDismissRequest = { repository.dismissOptionalUpdate(latestVersionCode) },
+            onDismissRequest = {
+                if (!isBusy) {
+                    repository.dismissOptionalUpdate(latestVersionCode)
+                }
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = !isBusy,
+                dismissOnClickOutside = !isBusy,
+            ),
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.update),
-                    contentDescription = "Update available",
+                    contentDescription = stringResource(R.string.remote_update_available_title),
                     tint = MaterialTheme.colorScheme.primary,
                 )
             },
             title = {
                 Text(
-                    text = "Update Available",
+                    text = stringResource(R.string.remote_update_available_title),
                     fontWeight = FontWeight.SemiBold,
                 )
             },
@@ -226,38 +446,78 @@ fun RemoteControlOverlayHost(
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = if (changelog.isNotBlank()) changelog else "A newer version of ASL Beats is ready to download.",
+                        text = if (changelog.isNotBlank()) changelog else stringResource(R.string.remote_update_default_changelog),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (isBusy) {
+                        UpdateDownloadProgressSection(
+                            isVerifying = isVerifyingUpdate,
+                            progress = updateDownloadProgress,
+                            downloadedBytes = updateDownloadedBytes,
+                            totalBytes = updateTotalBytes,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        repository.dismissOptionalUpdate(latestVersionCode)
-                        openExternalUrlSafely(context, snapshot.appConfig.downloadUrl)
+                        startInAppUpdate(
+                            downloadUrl = snapshot.appConfig.downloadUrl,
+                            versionLabel = latestVersionName,
+                            optionalVersionCode = latestVersionCode,
+                        )
                     },
+                    enabled = !isBusy,
                     modifier = Modifier.testTag("remote_optional_update_download_button"),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.download),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Download")
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isVerifyingUpdate) {
+                                stringResource(R.string.remote_update_verifying)
+                            } else if (updateTotalBytes > 0L) {
+                                stringResource(R.string.remote_update_downloading_percent, (updateDownloadProgress * 100).toInt().coerceIn(0, 100))
+                            } else {
+                                stringResource(R.string.remote_update_downloading)
+                            },
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.download),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.remote_update_download_button))
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { repository.dismissOptionalUpdate(latestVersionCode) },
+                    onClick = {
+                        updateDownloadJob?.cancel()
+                        updateDownloadJob = null
+                        isDownloadingUpdate = false
+                        isVerifyingUpdate = false
+                        updateDownloadProgress = 0f
+                        updateDownloadedBytes = 0L
+                        updateTotalBytes = -1L
+                        cleanupDownloadedUpdate()
+                        repository.dismissOptionalUpdate(latestVersionCode)
+                    },
                     modifier = Modifier.testTag("remote_optional_update_later_button"),
                 ) {
-                    Text("Later")
+                    Text(stringResource(R.string.remote_update_later_button))
                 }
             },
         )
@@ -710,16 +970,84 @@ private fun MaintenanceBlockingScreen(
 }
 
 @Composable
+private fun UpdateDownloadProgressSection(
+    isVerifying: Boolean,
+    progress: Float,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (isVerifying || totalBytes <= 0L) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                strokeCap = StrokeCap.Round,
+            )
+        } else {
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when {
+                    isVerifying -> stringResource(R.string.remote_update_verifying)
+                    totalBytes > 0L -> "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}"
+                    downloadedBytes > 0L -> formatBytes(downloadedBytes)
+                    else -> stringResource(R.string.remote_update_downloading)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!isVerifying && totalBytes > 0L) {
+                Text(
+                    text = "${(progress * 100).toInt().coerceIn(0, 100)}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ForcedUpdateBlockingScreen(
     changelog: String,
     downloadUrl: String,
     isRefreshing: Boolean,
+    isDownloading: Boolean,
+    isVerifying: Boolean,
+    downloadProgress: Float,
+    downloadedBytes: Long,
+    totalBytes: Long,
     onDownload: () -> Unit,
     onRetry: () -> Unit,
 ) {
     BackHandler(enabled = true) { /* Prevent dismissing forced update screen */ }
 
     val hasValidDownload = safeExternalUriOrNull(downloadUrl) != null
+    val isBusy = isDownloading || isVerifying
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -757,21 +1085,21 @@ private fun ForcedUpdateBlockingScreen(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.update),
-                        contentDescription = "Update required",
+                        contentDescription = stringResource(R.string.remote_update_required_title),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(36.dp),
                     )
                 }
 
                 Text(
-                    text = "Update Required",
+                    text = stringResource(R.string.remote_update_required_title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
 
                 Text(
-                    text = "Please update ASL Beats to the latest version to continue.",
+                    text = stringResource(R.string.remote_update_required_desc),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -792,7 +1120,7 @@ private fun ForcedUpdateBlockingScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "What's New",
+                                text = stringResource(R.string.remote_update_whats_new),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -806,23 +1134,51 @@ private fun ForcedUpdateBlockingScreen(
                     }
                 }
 
+                if (isBusy) {
+                    UpdateDownloadProgressSection(
+                        isVerifying = isVerifying,
+                        progress = downloadProgress,
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = totalBytes,
+                    )
+                }
+
                 Spacer(Modifier.height(4.dp))
 
                 if (hasValidDownload) {
                     Button(
                         onClick = onDownload,
+                        enabled = !isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("remote_force_update_download_button"),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.download),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Download")
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isVerifying) {
+                                    stringResource(R.string.remote_update_verifying)
+                                } else if (totalBytes > 0L) {
+                                    stringResource(R.string.remote_update_downloading_percent, (downloadProgress * 100).toInt().coerceIn(0, 100))
+                                } else {
+                                    stringResource(R.string.remote_update_downloading)
+                                },
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.download),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.remote_update_download_button))
+                        }
                     }
                 } else {
                     OutlinedButton(
@@ -833,7 +1189,13 @@ private fun ForcedUpdateBlockingScreen(
                             .heightIn(min = 48.dp)
                             .testTag("remote_force_update_retry_button"),
                     ) {
-                        Text(if (isRefreshing) "Checking..." else "Check Again")
+                        Text(
+                            if (isRefreshing) {
+                                stringResource(R.string.remote_update_checking)
+                            } else {
+                                stringResource(R.string.remote_update_check_again)
+                            },
+                        )
                     }
                 }
             }
