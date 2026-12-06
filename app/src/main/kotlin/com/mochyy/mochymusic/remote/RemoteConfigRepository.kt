@@ -9,6 +9,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.mochyy.mochymusic.BuildConfig
@@ -152,6 +153,7 @@ class RemoteConfigRepository @Inject constructor(
     private var dismissedDirectMessageIds: Set<String> = emptySet()
     private var pendingAckMessageIds: Set<String> = emptySet()
     private val recordedAdImpressionIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    private var lastSeenConfigVersion: Long = 0L
 
     private var periodicHeartbeatJob: Job? = null
     private var deferredPlayPauseJob: Job? = null
@@ -161,13 +163,13 @@ class RemoteConfigRepository @Inject constructor(
             loadPersistedState()
             ensureUserIdComputed()
             refreshIfNeeded(force = false)
+            if (_isAppVisible.value || _isPlaying.value) {
+                sendHeartbeatNow()
+                updatePeriodicHeartbeatLoop()
+            }
             if (_privacyConsentAccepted.value) {
                 uploadPendingCrashIfNeeded()
                 retryPendingMessageAcks()
-                if (_isAppVisible.value || _isPlaying.value) {
-                    sendHeartbeatNow()
-                    updatePeriodicHeartbeatLoop()
-                }
             }
         }
     }
@@ -181,6 +183,7 @@ class RemoteConfigRepository @Inject constructor(
             _dismissedOptionalUpdateVersion.value = prefs[DismissedOptionalUpdateVersionKey] ?: 0
             _seenAnnouncementIds.value = prefs[SeenAnnouncementIdsKey] ?: emptySet()
             _privacyConsentAccepted.value = prefs[RemotePrivacyAcceptedKey] ?: true
+            lastSeenConfigVersion = prefs[RemoteConfigVersionKey] ?: 0L
 
             val loadedDismissedDm = prefs[DismissedDirectMessageIdsKey] ?: emptySet()
             val loadedPendingAck = prefs[PendingAckDirectMessageIdsKey] ?: emptySet()
@@ -342,21 +345,21 @@ class RemoteConfigRepository @Inject constructor(
         _isAppVisible.value = visible
         if (visible) {
             triggerRefresh(force = false)
-            if (_privacyConsentAccepted.value) {
-                if (!wasVisible) {
-                    val nowElapsed = SystemClock.elapsedRealtime()
-                    val prevElapsed = lastVisibilityHeartbeatElapsedMs.get()
-                    if (prevElapsed == 0L || (nowElapsed - prevElapsed) >= VISIBILITY_HEARTBEAT_DEBOUNCE_MS) {
-                        lastVisibilityHeartbeatElapsedMs.set(nowElapsed)
-                        scope.launch(Dispatchers.IO) {
-                            sendHeartbeatNow()
+            if (!wasVisible) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val prevElapsed = lastVisibilityHeartbeatElapsedMs.get()
+                if (prevElapsed == 0L || (nowElapsed - prevElapsed) >= VISIBILITY_HEARTBEAT_DEBOUNCE_MS) {
+                    lastVisibilityHeartbeatElapsedMs.set(nowElapsed)
+                    scope.launch(Dispatchers.IO) {
+                        sendHeartbeatNow()
+                        if (_privacyConsentAccepted.value) {
                             uploadPendingCrashIfNeeded()
                             retryPendingMessageAcks()
                         }
                     }
                 }
-                updatePeriodicHeartbeatLoop()
             }
+            updatePeriodicHeartbeatLoop()
         } else {
             updatePeriodicHeartbeatLoop()
         }
@@ -371,7 +374,7 @@ class RemoteConfigRepository @Inject constructor(
         val changed = _isPlaying.value != playing
         _isPlaying.value = playing
         updatePeriodicHeartbeatLoop()
-        if (!changed || !_privacyConsentAccepted.value) return
+        if (!changed) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val lastElapsed = lastPlayPauseHeartbeatElapsedMs.get()
@@ -400,14 +403,14 @@ class RemoteConfigRepository @Inject constructor(
     }
 
     private fun updatePeriodicHeartbeatLoop() {
-        val shouldRun = _privacyConsentAccepted.value && (_isAppVisible.value || _isPlaying.value)
+        val shouldRun = _isAppVisible.value || _isPlaying.value
         synchronized(loopControlLock) {
             if (shouldRun) {
                 if (periodicHeartbeatJob?.isActive != true) {
                     periodicHeartbeatJob = scope.launch(Dispatchers.IO) {
-                        while (isActive && _privacyConsentAccepted.value && (_isAppVisible.value || _isPlaying.value)) {
+                        while (isActive && (_isAppVisible.value || _isPlaying.value)) {
                             delay(HEARTBEAT_INTERVAL_MS)
-                            if (!_privacyConsentAccepted.value || (!_isAppVisible.value && !_isPlaying.value)) break
+                            if (!_isAppVisible.value && !_isPlaying.value) break
                             sendHeartbeatNow()
                         }
                     }
@@ -465,7 +468,7 @@ class RemoteConfigRepository @Inject constructor(
     }
 
     suspend fun sendHeartbeatNow(): Boolean = withContext(Dispatchers.IO) {
-        if (!_privacyConsentAccepted.value || !SupabaseConfig.isConfigured) {
+        if (!SupabaseConfig.isConfigured) {
             return@withContext false
         }
 
@@ -528,6 +531,16 @@ class RemoteConfigRepository @Inject constructor(
                 if (reply.messages.isNotEmpty()) {
                     mergeIncomingDirectMessages(reply.messages)
                 }
+
+                if (reply.configVersion > 0L && reply.configVersion != lastSeenConfigVersion) {
+                    val refreshed = refreshIfNeeded(force = true)
+                    if (refreshed) {
+                        persistConfigVersion(reply.configVersion)
+                        Timber.tag(TAG).d("Remote config updated to version %d", reply.configVersion)
+                    } else {
+                        Timber.tag(TAG).d("Remote config forced refresh failed; will retry version %d on next heartbeat", reply.configVersion)
+                    }
+                }
             }
 
             retryPendingMessageAcks()
@@ -557,6 +570,17 @@ class RemoteConfigRepository @Inject constructor(
             context.dataStore.edit { prefs ->
                 prefs[RemoteUserStateKey] = encoded
             }
+        }
+    }
+
+    private suspend fun persistConfigVersion(version: Long) {
+        lastSeenConfigVersion = version
+        runCatching {
+            context.dataStore.edit { prefs ->
+                prefs[RemoteConfigVersionKey] = version
+            }
+        }.onFailure { err ->
+            Timber.tag(TAG).d(err, "Failed to persist remote_config_version")
         }
     }
 
@@ -980,7 +1004,7 @@ class RemoteConfigRepository @Inject constructor(
         private const val TAG = "RemoteConfigRepo"
         private const val TIMEOUT_MS = 10_000
         private const val MIN_REFRESH_INTERVAL_MS = 15L * 60L * 1000L
-        private const val HEARTBEAT_INTERVAL_MS = 2L * 60L * 1000L
+        private const val HEARTBEAT_INTERVAL_MS = 60L * 1000L
         private const val PLAY_PAUSE_MIN_INTERVAL_MS = 30L * 1000L
         private const val VISIBILITY_HEARTBEAT_DEBOUNCE_MS = 2_000L
         const val MAX_FEEDBACK_LENGTH = 1000
@@ -1020,6 +1044,7 @@ class RemoteConfigRepository @Inject constructor(
 
         private val RemoteConfigCacheKey = stringPreferencesKey("remote_config_snapshot_json")
         private val RemoteUserStateKey = stringPreferencesKey("remote_user_state_json")
+        private val RemoteConfigVersionKey = longPreferencesKey("remote_config_version")
         private val FallbackUserUuidKey = stringPreferencesKey("remote_fallback_user_uuid")
         private val RemotePrivacyAcceptedKey = booleanPreferencesKey("remote_privacy_notice_accepted")
         private val DismissedOptionalUpdateVersionKey = intPreferencesKey("remote_dismissed_optional_update_version")

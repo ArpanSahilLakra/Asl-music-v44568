@@ -194,6 +194,7 @@ data class HeartbeatReply(
     @SerialName("banned_until") val bannedUntil: String? = null,
     @SerialName("vip") val vip: Boolean = false,
     @SerialName("messages") val messages: List<RemoteDirectMessage> = emptyList(),
+    @SerialName("config_version") val configVersion: Long = 0,
 )
 
 /**
