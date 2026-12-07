@@ -36,7 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -249,8 +249,8 @@ private fun PlayerSheet(
     pureBlack: Boolean,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val trackInfo by playerConnection.uiState.trackInfo.collectAsState()
-    val transportState by playerConnection.uiState.transportState.collectAsState()
+    val trackInfo by playerConnection.uiState.trackInfo.collectAsStateWithLifecycle()
+    val transportState by playerConnection.uiState.transportState.collectAsStateWithLifecycle()
 
     val morphingGlassState = remember { GlassState() }
     // The like animation: hearts fly home to the like button on whichever page is showing.
@@ -438,7 +438,7 @@ private fun PlayerSheet(
         }
     }
     // "Customize player" in settings: the player opens, then shrinks into the selector
-    val studioRequest by playerConnection.studioRequests.collectAsState()
+    val studioRequest by playerConnection.studioRequests.collectAsStateWithLifecycle()
     val handledStudioRequest = remember { androidx.compose.runtime.mutableLongStateOf(playerConnection.studioRequests.value) }
     LaunchedEffect(studioRequest) {
         if (studioRequest == handledStudioRequest.longValue) return@LaunchedEffect
@@ -1237,7 +1237,7 @@ private fun PlayerSheet(
             // Above the title after a like, moving with it into the lyrics/queue header.
             LikedLabel(
                 likeCount = likeBurst.likeCount,
-                mixing = playerConnection.isCrossmixing.collectAsState().value,
+                mixing = playerConnection.isCrossmixing.collectAsStateWithLifecycle().value,
                 sourceRectProvider = { songInfoSourceRect },
                 headerTitleX = LyricsHeaderArtX + LyricsHeaderArtSize + 18.dp,
                 headerTitleY = statusBarTopInset + 38.dp,

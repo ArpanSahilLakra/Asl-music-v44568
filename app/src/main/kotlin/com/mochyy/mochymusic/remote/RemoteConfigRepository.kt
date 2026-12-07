@@ -162,6 +162,7 @@ class RemoteConfigRepository @Inject constructor(
         scope.launch(Dispatchers.IO) {
             loadPersistedState()
             ensureUserIdComputed()
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             refreshIfNeeded(force = false)
             if (_isAppVisible.value || _isPlaying.value) {
                 sendHeartbeatNow()

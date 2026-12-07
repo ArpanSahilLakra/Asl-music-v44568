@@ -32,6 +32,7 @@ sealed interface DiscoveryResult<out T> {
 @Singleton
 class YtMusicBackendClient @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val sharedHttpClient: OkHttpClient,
 ) {
     init {
         instance = this
@@ -44,9 +45,9 @@ class YtMusicBackendClient @Inject constructor(
     }
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(1500, TimeUnit.MILLISECONDS)
-            .readTimeout(3500, TimeUnit.MILLISECONDS)
+        sharedHttpClient.newBuilder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(4500, TimeUnit.MILLISECONDS)
             .build()
     }
 

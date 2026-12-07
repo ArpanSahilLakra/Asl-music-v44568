@@ -49,6 +49,8 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mochyy.mochymusic.ui.utils.resize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -807,7 +809,7 @@ fun LocalPlaylistScreen(
 
         if (!isSearching) {
             item(key = "related_playlists") {
-                val allPlaylists by database.playlists(PlaylistSortType.CREATE_DATE, true).collectAsState(initial = emptyList())
+                val allPlaylists by database.playlists(PlaylistSortType.CREATE_DATE, true).collectAsStateWithLifecycle(initialValue = emptyList())
                 val relatedPlaylists = remember(allPlaylists, playlist) {
                     allPlaylists.filter { it.id != playlist?.id }.shuffled().take(5)
                 }
@@ -825,7 +827,11 @@ fun LocalPlaylistScreen(
                             horizontalArrangement = Arrangement.spacedBy(15.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(relatedPlaylists, key = { it.id }) { related ->
+                            items(
+                                items = relatedPlaylists,
+                                key = { it.id },
+                                contentType = { "related_playlist" },
+                            ) { related ->
                                 // no clip on the whole card: its rounded corner cut into the song count
                                 // under the cover. The press shows Home's highlight around it instead.
                                 Column(
@@ -845,7 +851,7 @@ fun LocalPlaylistScreen(
                                         val thumbUrl = related.playlist.thumbnailUrl ?: related.thumbnails.firstOrNull()
                                         if (thumbUrl != null) {
                                             AsyncImage(
-                                                model = thumbUrl,
+                                                model = thumbUrl.resize(300, 300),
                                                 contentDescription = null,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentScale = ContentScale.Crop

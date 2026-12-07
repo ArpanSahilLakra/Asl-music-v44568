@@ -341,6 +341,39 @@ class MusicService :
     @Inject
     lateinit var remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository
 
+    @Inject
+    lateinit var sharedOkHttpClient: OkHttpClient
+
+    @Inject
+    lateinit var aiKeyStore: com.mochyy.mochymusic.ai.AiKeyStore
+
+    @Inject
+    lateinit var unifiedAiClient: com.mochyy.mochymusic.ai.UnifiedAiClient
+
+    private val sharedStreamingOkHttpClient: OkHttpClient by lazy {
+        sharedOkHttpClient.newBuilder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val addresses = Dns.SYSTEM.lookup(hostname)
+                    return when (this@MusicService.ipVersion) {
+                        IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
+                        IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
+                        IpVersion.AUTO -> addresses
+                    }
+                }
+            })
+            .followAppProxy()
+            .build()
+    }
+
+    private var stalledBufferJob: Job? = null
+    private var progressPrefetchJob: Job? = null
+    private var prefetchedForMediaId: String? = null
+
     private var remotePlayTimerJob: Job? = null
     private var remotePlayCountedSongId: String? = null
 
@@ -735,9 +768,10 @@ class MusicService :
     private val bypassCacheForQualityChange = mutableSetOf<String>()
 
     private var currentMediaIdRetryCount = mutableMapOf<String, Int>()
-    private val MAX_RETRY_PER_SONG = 5
+    private val MAX_RETRY_PER_SONG = 1
     private val RETRY_DELAY_MS = 1000L
     private val STREAM_RETRY_INTERVAL_MS = 5000L
+    private val STALLED_BUFFER_TIMEOUT_MS = 12_000L
 
     private val recentlyFailedSongs = mutableSetOf<String>()
     private var failedSongsClearJob: Job? = null
@@ -816,6 +850,7 @@ class MusicService :
         audioOutputs.resampler = dataStore.get(HiFiResamplerKey, false)
         audioOutputs.start()
         audioPass.start()
+        connectivityManager = getSystemService()!!
         player = createExoPlayer()
         player.addListener(this@MusicService)
         observeOutputSettings()
@@ -887,7 +922,9 @@ class MusicService :
             }
         }
 
-        connectivityManager = getSystemService()!!
+        if (!::connectivityManager.isInitialized) {
+            connectivityManager = getSystemService()!!
+        }
         connectivityObserver = NetworkConnectivityObserver(this)
         isNetworkConnected.value = connectivityObserver.isCurrentlyConnected()
 
@@ -1433,6 +1470,7 @@ class MusicService :
         }
 
         val player = ExoPlayer.Builder(this)
+            .setLoadControl(createLoadControl())
             .setMediaSourceFactory(createMediaSourceFactory())
             .setRenderersFactory(createRenderersFactory(eqProcessor, fxProcessors, silenceProcessor, hapticAudioProcessor, crossmixProcessor, replayGain, spectrum, inspector))
             .setHandleAudioBecomingNoisy(true)
@@ -1735,12 +1773,43 @@ class MusicService :
         }
     }
 
+    /**
+     * Tunes ExoPlayer's [androidx.media3.exoplayer.DefaultLoadControl] for music streaming:
+     * fast playback startup (1.2s initial buffer) with a moderate upper bound (50s on Wi-Fi,
+     * capped at 25s on metered cellular or Data Saver so mobile data is not over-buffered).
+     */
+    private fun createLoadControl(): androidx.media3.exoplayer.DefaultLoadControl {
+        val cm = if (::connectivityManager.isInitialized) {
+            connectivityManager
+        } else {
+            getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }
+        val conserveData = (cm?.isActiveNetworkMetered == true) || com.mochyy.mochymusic.utils.DataSaver.isActive(this)
+        val minBufferMs = if (conserveData) 15_000 else 18_000
+        val maxBufferMs = if (conserveData) 25_000 else 50_000
+        val bufferForPlaybackMs = 1_200
+        val bufferForPlaybackAfterRebufferMs = 2_000
+        return androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                minBufferMs,
+                maxBufferMs,
+                bufferForPlaybackMs,
+                bufferForPlaybackAfterRebufferMs,
+            )
+            .setBackBuffer(10_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
+
     /** Moves past a stream that never came back, unless it has failed too many times in a row. */
-    private fun skipAfterFailure() {
+    private fun skipAfterFailure(toastMessageRes: Int? = R.string.playback_error_skipping_next) {
         consecutivePlaybackErr += 2
         val nextWindowIndex = player.nextMediaItemIndex
 
         if (consecutivePlaybackErr <= MAX_CONSECUTIVE_ERR && nextWindowIndex != C.INDEX_UNSET) {
+            if (toastMessageRes != null) {
+                Toast.makeText(this, toastMessageRes, Toast.LENGTH_SHORT).show()
+            }
             player.seekTo(nextWindowIndex, C.TIME_UNSET)
             player.prepare()
 
@@ -2256,6 +2325,7 @@ class MusicService :
                     // A new page of the queue is shuffled in itself; Autoplay keeps the radio's order.
                     placeAddedInShuffleOrder(insertAt until insertAt + newItems.size, shuffleThem = !fromInfinite)
                 }
+                prefetchNeighbours()
                 if (endedWithNothingNext && player.playWhenReady) {
                     val nextIndex = player.nextMediaItemIndex
                     if (nextIndex != C.INDEX_UNSET) {
@@ -2302,6 +2372,9 @@ class MusicService :
     }
 
     private suspend fun loadInfiniteQueueItems(): List<MediaItem> {
+        if (!dataStore.get(com.mochyy.mochymusic.constants.SmartAutoplayKey, true)) {
+            return emptyList()
+        }
         // Only songs that aren't queued yet count: a radio that repeats the queue (or just its own
         // seed, which is all a signed-out radio sometimes returns) has to fall through to the next source.
         val queued = HashSet<String>()
@@ -2310,13 +2383,15 @@ class MusicService :
         val hidden = NotRecommended.songs
         fun List<MediaItem>.fresh() = filter { it.mediaId !in queued && it.mediaId !in hidden }
 
+        val currentSeed = player.currentMediaItem
+
         infiniteSource?.takeIf { it.hasNextPage() }?.let { source ->
             runCatching { withContext(Dispatchers.IO) { source.nextPage() } }
                 .onFailure { Timber.tag(TAG).w(it, "Failed to load next infinite queue page") }
                 .getOrNull()
                 ?.fresh()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { return scoreAndSortAutoplayCandidates(it) }
+                ?.let { return scoreAndSortAutoplayCandidates(it, currentSeed) }
         }
 
         // Seed a fresh radio from the most recent online song we haven't seeded from yet, so the
@@ -2335,7 +2410,7 @@ class MusicService :
             .getOrDefault(emptyList())
             .fresh()
         infiniteSource = radio
-        if (radioItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(radioItems)
+        if (radioItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(radioItems, seedItem)
 
         val relatedItems = runCatching {
             withContext(Dispatchers.IO) {
@@ -2344,7 +2419,7 @@ class MusicService :
                 YouTube.related(relatedEndpoint).getOrNull()?.songs.orEmpty().map { it.toMediaItem() }
             }
         }.getOrDefault(emptyList()).fresh()
-        if (relatedItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(relatedItems)
+        if (relatedItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(relatedItems, seedItem)
 
         // Last resort, for when YouTube gives a signed-out session neither a radio nor related
         // songs: the seed's artist's own songs.
@@ -2358,7 +2433,7 @@ class MusicService :
                     .map { it.toMediaItem() }
             }
         }.getOrDefault(emptyList()).fresh().distinctBy { it.mediaId }
-        if (artistItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(artistItems)
+        if (artistItems.isNotEmpty()) return scoreAndSortAutoplayCandidates(artistItems, seedItem)
 
         // Nothing came back for this seed: keep it out of this round, but let a retry use it again
         // (for a song played from search it's the only seed there is).
@@ -2366,12 +2441,15 @@ class MusicService :
         return emptyList()
     }
 
-    private suspend fun scoreAndSortAutoplayCandidates(candidates: List<MediaItem>): List<MediaItem> {
+    private suspend fun scoreAndSortAutoplayCandidates(
+        candidates: List<MediaItem>,
+        seedItem: MediaItem? = player.currentMediaItem,
+    ): List<MediaItem> {
         if (candidates.isEmpty()) return emptyList()
 
         val hidden = NotRecommended.songs
-        val pool = candidates.filter { it.mediaId !in hidden }
-        if (pool.isEmpty()) return candidates
+        val initialPool = candidates.filter { it.mediaId !in hidden }.distinctBy { it.mediaId }
+        if (initialPool.isEmpty()) return emptyList()
 
         val pauseListening = runCatching { dataStore.get(PauseListenHistoryKey, false) }.getOrDefault(false)
         val pauseSearch = runCatching { dataStore.get(PauseSearchHistoryKey, false) }.getOrDefault(false)
@@ -2393,6 +2471,7 @@ class MusicService :
         val nowLocal = LocalDateTime.now()
         val thirtyDaysAgo = nowLocal.minusDays(30)
         val oneDayAgo = nowLocal.minusDays(1)
+        val thirtyMinutesAgo = nowLocal.minusMinutes(30)
 
         val recentEventsList = if (!pauseListening) {
             runCatching { database.recentEvents(500).first() }.getOrDefault(emptyList())
@@ -2401,26 +2480,44 @@ class MusicService :
         }
 
         val artistPlayCounts30d = mutableMapOf<String, Int>()
+        val songPlayCounts30d = mutableMapOf<String, Int>()
+        val playedLast30m = mutableSetOf<String>()
         val playedLast24h = mutableSetOf<String>()
         val allPlayedArtists = mutableSetOf<String>()
+        val favoriteMoodTokens = mutableMapOf<String, Int>()
 
         for (eventWithSong in recentEventsList) {
             val ts = eventWithSong.event.timestamp
             val songId = eventWithSong.event.songId
+            if (ts >= thirtyMinutesAgo) {
+                playedLast30m += songId
+            }
             if (ts >= oneDayAgo) {
                 playedLast24h += songId
             }
             val artists = eventWithSong.song.artists.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }
             allPlayedArtists.addAll(artists)
             if (ts >= thirtyDaysAgo) {
+                songPlayCounts30d[songId] = (songPlayCounts30d[songId] ?: 0) + 1
                 for (artist in artists) {
                     artistPlayCounts30d[artist] = (artistPlayCounts30d[artist] ?: 0) + 1
+                }
+                extractAutoplayMoodTokens(eventWithSong.song.song.title, eventWithSong.song.song.albumName).forEach { token ->
+                    favoriteMoodTokens[token] = (favoriteMoodTokens[token] ?: 0) + 1
                 }
             }
         }
         val oftenPlayedArtists = artistPlayCounts30d.filter { it.value >= 2 }.keys
+        val replayedSongIds = songPlayCounts30d.filter { it.value >= 2 }.keys
+        val preferredGenres = favoriteMoodTokens.filter { it.value >= 2 }.keys
+
+        // Drop songs played in the last ~30 minutes and songs recently skipped (fall back only if all would be dropped)
+        val pool = initialPool
+            .filter { it.mediaId !in playedLast30m && it.mediaId !in skippedSongIds }
+            .ifEmpty { initialPool.filter { it.mediaId !in playedLast30m }.ifEmpty { initialPool } }
 
         val likedSongs = runCatching { database.likedSongsByCreateDateAsc().first() }.getOrDefault(emptyList())
+        val likedSongIds = likedSongs.map { it.song.id }.toSet()
         val likedArtists = likedSongs.flatMap { it.artists }.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
 
         val last10Searches = if (!pauseSearch) {
@@ -2431,16 +2528,6 @@ class MusicService :
         } else {
             emptyList()
         }
-
-        val hasHistory = (!pauseListening && (recentEventsList.isNotEmpty() || recentSkips.isNotEmpty())) ||
-                likedArtists.isNotEmpty() ||
-                (!pauseSearch && last10Searches.isNotEmpty())
-
-        if (!hasHistory) {
-            return pool
-        }
-
-        val familiarArtistSet = (oftenPlayedArtists + likedArtists + allPlayedArtists).toSet()
 
         fun getArtistNames(item: MediaItem): List<String> {
             val fromMetadata = item.metadata?.artists?.map { it.name.trim().lowercase() }?.filter { it.isNotEmpty() }
@@ -2454,112 +2541,142 @@ class MusicService :
             return (item.metadata?.title ?: item.mediaMetadata.title?.toString() ?: "").trim().lowercase()
         }
 
+        fun getAlbum(item: MediaItem): String {
+            return (item.metadata?.album?.title ?: item.mediaMetadata.albumTitle?.toString() ?: "").trim().lowercase()
+        }
+
+        val seedDurationSec = seedItem?.metadata?.duration?.takeIf { it > 0 }
+        val seedMoodTokens = seedItem?.let { extractAutoplayMoodTokens(getTitle(it), getAlbum(it)) }.orEmpty()
+
+        // Optional BYOK AI "Smart picks": sends ONLY a short list of song titles/artists (no personal/device info)
+        val aiPickedIds = maybeFetchByokAutoplayPicks(seedItem = seedItem, candidates = pool.take(16))
+
         val scores = mutableMapOf<String, Int>()
         for (item in pool) {
             var score = 0
             val artists = getArtistNames(item)
             val title = getTitle(item)
+            val album = getAlbum(item)
+            val itemTokens = extractAutoplayMoodTokens(title, album)
 
-            if (artists.any { it in oftenPlayedArtists }) {
-                score += 3
-            }
-            if (artists.any { it in likedArtists }) {
-                score += 2
-            }
+            if (item.mediaId in likedSongIds) score += 5
+            if (item.mediaId in replayedSongIds) score += 4
+            if (artists.any { it in oftenPlayedArtists }) score += 3
+            if (artists.any { it in likedArtists }) score += 2
+            if (itemTokens.any { it in preferredGenres }) score += 2
             if (last10Searches.any { q -> title.contains(q) || q.contains(title) || artists.any { a -> a.contains(q) || q.contains(a) } }) {
                 score += 2
             }
-            if (item.mediaId in skippedSongIds) {
-                score -= 4
+
+            // Lightweight mood/tempo consistency with the current track
+            if (seedMoodTokens.isNotEmpty() && itemTokens.any { it in seedMoodTokens }) {
+                score += 3
             }
-            if (artists.any { it in artistsSkipped3OrMore }) {
-                score -= 3
+            val candidateDurationSec = item.metadata?.duration?.takeIf { it > 0 }
+            if (seedDurationSec != null && candidateDurationSec != null) {
+                val delta = kotlin.math.abs(seedDurationSec - candidateDurationSec)
+                if (delta <= 75) score += 1 else if (delta >= 240) score -= 1
             }
-            if (item.mediaId in playedLast24h) {
-                score -= 2
-            }
+
+            if (item.mediaId in aiPickedIds) score += 4
+            if (item.mediaId in skippedSongIds) score -= 6
+            if (artists.any { it in artistsSkipped3OrMore }) score -= 4
+            if (item.mediaId in playedLast24h) score -= 2
 
             scores[item.mediaId] = score
         }
 
-        val familiarList = pool.filter { item ->
-            getArtistNames(item).any { it in familiarArtistSet }
-        }.sortedByDescending { scores[it.mediaId] ?: 0 }.toMutableList()
+        val ranked = pool.sortedByDescending { scores[it.mediaId] ?: 0 }
 
-        val newList = pool.filter { item ->
-            getArtistNames(item).none { it in familiarArtistSet }
-        }.sortedByDescending { scores[it.mediaId] ?: 0 }.toMutableList()
+        // Enforce at most 2 tracks in a row by the same primary artist & return a small batch (5-10 songs)
+        val batchLimit = AUTOPLAY_BATCH_SIZE.coerceAtMost(ranked.size)
+        val ordered = ArrayList<MediaItem>(batchLimit)
+        val remaining = ranked.toMutableList()
 
-        if (familiarList.isEmpty() || newList.isEmpty()) {
-            return pool.sortedByDescending { scores[it.mediaId] ?: 0 }
-        }
+        // Seed streak from the tail of the current queue so boundaries never cause 3 in a row either
+        val tailArtists = ArrayList<String>(2)
+        val count = player.mediaItemCount
+        if (count >= 1) getArtistNames(player.getMediaItemAt(count - 1)).firstOrNull()?.let { tailArtists.add(it) }
+        if (count >= 2) getArtistNames(player.getMediaItemAt(count - 2)).firstOrNull()?.let { tailArtists.add(0, it) }
 
-        val selected = mutableListOf<MediaItem>()
-        val selectedIds = mutableSetOf<String>()
-        val artistCounts = mutableMapOf<String, Int>()
-
-        fun canAddArtist(item: MediaItem): Boolean {
-            val artists = getArtistNames(item)
-            return artists.all { (artistCounts[it] ?: 0) < 2 }
-        }
-
-        fun recordArtist(item: MediaItem) {
-            selected.add(item)
-            selectedIds.add(item.mediaId)
-            for (artist in getArtistNames(item)) {
-                artistCounts[artist] = (artistCounts[artist] ?: 0) + 1
-            }
-        }
-
-        val targetCount = pool.size
-        val targetFamiliar = (targetCount * 0.7f).roundToInt().coerceIn(1, targetCount)
-        var familiarCount = 0
-
-        while (selected.size < targetCount && (familiarList.isNotEmpty() || newList.isNotEmpty())) {
-            val wantFamiliar = familiarCount < targetFamiliar && familiarList.isNotEmpty() &&
-                    (newList.isEmpty() || familiarCount.toFloat() / (selected.size + 1).coerceAtLeast(1) <= 0.7f)
-
-            var added = false
-            if (wantFamiliar) {
-                val idx = familiarList.indexOfFirst { canAddArtist(it) }
-                if (idx != -1) {
-                    val item = familiarList.removeAt(idx)
-                    recordArtist(item)
-                    familiarCount++
-                    added = true
+        fun breaksConsecutiveArtistCap(item: MediaItem): Boolean {
+            val primary = getArtistNames(item).firstOrNull() ?: return false
+            val lastTwo = buildList {
+                if (ordered.size >= 2) {
+                    getArtistNames(ordered[ordered.size - 2]).firstOrNull()?.let { add(it) }
+                    getArtistNames(ordered[ordered.size - 1]).firstOrNull()?.let { add(it) }
+                } else if (ordered.size == 1) {
+                    tailArtists.lastOrNull()?.let { add(it) }
+                    getArtistNames(ordered[0]).firstOrNull()?.let { add(it) }
+                } else {
+                    addAll(tailArtists.takeLast(2))
                 }
             }
-            if (!added && newList.isNotEmpty()) {
-                val idx = newList.indexOfFirst { canAddArtist(it) }
-                if (idx != -1) {
-                    val item = newList.removeAt(idx)
-                    recordArtist(item)
-                    added = true
-                }
-            }
-            if (!added && familiarList.isNotEmpty()) {
-                val idx = familiarList.indexOfFirst { canAddArtist(it) }
-                if (idx != -1) {
-                    val item = familiarList.removeAt(idx)
-                    recordArtist(item)
-                    familiarCount++
-                    added = true
-                }
-            }
-            if (!added) {
-                break
-            }
+            return lastTwo.size == 2 && lastTwo[0] == primary && lastTwo[1] == primary
         }
 
-        val remaining = (familiarList + newList).sortedByDescending { scores[it.mediaId] ?: 0 }
-        for (item in remaining) {
-            if (item.mediaId !in selectedIds) {
-                selected.add(item)
-                selectedIds.add(item.mediaId)
-            }
+        while (ordered.size < batchLimit && remaining.isNotEmpty()) {
+            val nextIdx = remaining.indexOfFirst { !breaksConsecutiveArtistCap(it) }
+            val chosen = if (nextIdx != -1) remaining.removeAt(nextIdx) else remaining.removeAt(0)
+            ordered.add(chosen)
         }
 
-        return if (selected.isNotEmpty()) selected else pool
+        return ordered
+    }
+
+    /**
+     * Optional BYOK AI Smart Picks for autoplay: sends ONLY a short numbered list of
+     * `"Title - Artist"` strings (no personal data, no device info, no user history) to the
+     * user's already-configured AI provider when the user has both configured a key AND
+     * enabled AI smart picks. Silently returns emptySet() on any error or when disabled.
+     */
+    private suspend fun maybeFetchByokAutoplayPicks(
+        seedItem: MediaItem?,
+        candidates: List<MediaItem>,
+    ): Set<String> {
+        if (candidates.size < 3) return emptySet()
+        val aiEnabled = runCatching { dataStore.get(com.mochyy.mochymusic.constants.AiSmartPicksEnabledKey, false) }.getOrDefault(false)
+        if (!aiEnabled || !aiKeyStore.hasConfiguredKey()) return emptySet()
+
+        val currentDesc = seedItem?.let { item ->
+            val t = (item.metadata?.title ?: item.mediaMetadata.title?.toString()).orEmpty().trim()
+            val a = (item.metadata?.artists?.joinToString(", ") { it.name }
+                ?: item.mediaMetadata.artist?.toString()).orEmpty().trim()
+            if (t.isNotBlank()) "$t - $a" else null
+        } ?: return emptySet()
+
+        val listLines = candidates.mapIndexed { idx, item ->
+            val t = (item.metadata?.title ?: item.mediaMetadata.title?.toString()).orEmpty().trim()
+            val a = (item.metadata?.artists?.joinToString(", ") { it.name }
+                ?: item.mediaMetadata.artist?.toString()).orEmpty().trim()
+            "${idx + 1}. $t - $a"
+        }.joinToString("\n")
+
+        val reply = unifiedAiClient.generateWithByokOnly(
+            prompt = "Current song: $currentDesc\nCandidates:\n$listLines\nPick the 5 best next songs that fit the mood and flow. Reply ONLY with comma-separated numbers (e.g. 2,5,1,7,4).",
+            systemInstruction = "You are a music sequencing assistant. Return only comma-separated candidate numbers.",
+            expectJson = false,
+            temperature = 0.3f,
+            timeoutMs = 3_000L,
+        ) ?: return emptySet()
+
+        val pickedIds = HashSet<String>()
+        Regex("\\d+").findAll(reply).forEach { match ->
+            val idx = match.value.toIntOrNull()?.minus(1)
+            if (idx != null && idx in candidates.indices) {
+                pickedIds += candidates[idx].mediaId
+            }
+        }
+        return pickedIds
+    }
+
+    private fun extractAutoplayMoodTokens(title: String, album: String?): Set<String> {
+        val text = "$title ${album.orEmpty()}".lowercase()
+        val found = HashSet<String>()
+        for (token in AUTOPLAY_MOOD_TOKENS) {
+            if (text.contains(token)) found += token
+        }
+        return found
     }
 
     fun setInfiniteQueueEnabled(enabled: Boolean) {
@@ -3228,6 +3345,7 @@ class MusicService :
                 trackingPlayingSince = now
             }
             scheduleRemotePlayCounter(trackingMetadata?.id ?: player.currentMediaItem?.mediaId)
+            startProgressPrefetchWatcher()
         } else {
             if (trackingPlayingSince >= 0) {
                 trackingPlayedMs += (now - trackingPlayingSince)
@@ -3235,6 +3353,12 @@ class MusicService :
             }
             remotePlayTimerJob?.cancel()
             remotePlayTimerJob = null
+            progressPrefetchJob?.cancel()
+            progressPrefetchJob = null
+            if (!player.playWhenReady) {
+                stalledBufferJob?.cancel()
+                stalledBufferJob = null
+            }
         }
         remoteConfigRepository.onPlaybackPlayingChanged(isPlaying)
     }
@@ -3244,6 +3368,9 @@ class MusicService :
         reason: Int,
     ) {
         clearStreamFailure()
+        stalledBufferJob?.cancel()
+        stalledBufferJob = null
+        prefetchedForMediaId = null
         handleTrackTransitionForSignals(mediaItem)
         if (!promotingCrossmix && !promotingCrossfade) crossmixDirector.onItemChanged()
 
@@ -3266,8 +3393,11 @@ class MusicService :
             }
             refreshAudioAfterAutoAdvance()
         }
-        // the songs either side of the new one get their first seconds fetched, for a blended skip
+        // Prefetch upcoming tracks in the background (Wi-Fi or non-Data-Saver)
         prefetchNeighbours()
+        if (player.isPlaying) {
+            startProgressPrefetchWatcher()
+        }
 
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
             val repeatMode = runBlocking { dataStore.get(RepeatModeKey, REPEAT_MODE_OFF) }
@@ -3337,6 +3467,13 @@ class MusicService :
             saveQueueToDisk()
         }
 
+        if (playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
+            startStalledBufferWatchdog()
+        } else {
+            stalledBufferJob?.cancel()
+            stalledBufferJob = null
+        }
+
         if (playbackState == Player.STATE_READY) {
             consecutivePlaybackErr = 0
             retryCount = 0
@@ -3356,12 +3493,84 @@ class MusicService :
                 resetRetryCount(mediaId)
                 Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
             }
+            if (player.isPlaying) {
+                startProgressPrefetchWatcher()
+            }
             scheduleCrossfade()
         }
 
         if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+            progressPrefetchJob?.cancel()
+            progressPrefetchJob = null
             scrobbleTimer.onSongStop()
             playReporter.onSongStop()
+        }
+    }
+
+    /**
+     * Watches for stalled buffering (12s with no position progress while online and playing):
+     * retries the current item once after invalidating its cached URL/buffer, then skips to
+     * the next track with a short toast so playback never hangs in an endless buffer loop.
+     */
+    private fun startStalledBufferWatchdog() {
+        stalledBufferJob?.cancel()
+        val watchedMediaId = player.currentMediaItem?.mediaId ?: return
+        val startPosMs = player.currentPosition
+        stalledBufferJob = scope.launch {
+            delay(STALLED_BUFFER_TIMEOUT_MS)
+            if (!playerInitialized.value) return@launch
+            if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) return@launch
+            if (player.currentMediaItem?.mediaId != watchedMediaId) return@launch
+            if (kotlin.math.abs(player.currentPosition - startPosMs) > 250L) return@launch
+
+            val connected = if (::connectivityObserver.isInitialized) {
+                connectivityObserver.isCurrentlyConnected().also { isNetworkConnected.value = it }
+            } else {
+                isNetworkConnected.value
+            }
+            if (!connected) return@launch
+
+            if (!hasExceededRetryLimit(watchedMediaId)) {
+                Timber.tag(TAG).w("Buffering stalled for $watchedMediaId; invalidating cache and retrying once")
+                incrementRetryCount(watchedMediaId)
+                performAggressiveCacheClear(watchedMediaId)
+                val idx = player.currentMediaItemIndex
+                if (idx != C.INDEX_UNSET) {
+                    player.seekTo(idx, startPosMs.coerceAtLeast(0L))
+                }
+                player.prepare()
+                if (castConnectionHandler?.isCasting?.value != true) {
+                    player.play()
+                }
+            } else {
+                Timber.tag(TAG).w("Buffering stalled again for $watchedMediaId; skipping to next track")
+                markSongAsFailed(watchedMediaId)
+                skipAfterFailure(toastMessageRes = R.string.playback_stalled_skipping_next)
+            }
+        }
+    }
+
+    /**
+     * Watches active track progress and triggers an immediate prefetch of the next 1-2 tracks
+     * once the current song reaches 60% playback progress.
+     */
+    private fun startProgressPrefetchWatcher() {
+        progressPrefetchJob?.cancel()
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        if (prefetchedForMediaId == mediaId) return
+        progressPrefetchJob = scope.launch {
+            while (isActive && playerInitialized.value && player.isPlaying) {
+                val activeId = player.currentMediaItem?.mediaId ?: break
+                if (activeId != mediaId) break
+                val duration = player.duration
+                val position = player.currentPosition
+                if (duration > 10_000L && position >= (duration * 0.60).toLong()) {
+                    prefetchedForMediaId = mediaId
+                    prefetchNeighbours(immediate = true)
+                    break
+                }
+                delay(2_500L)
+            }
         }
     }
 
@@ -4202,26 +4411,7 @@ class MusicService :
                     .setUpstreamDataSourceFactory(
                         DefaultDataSource.Factory(
                             this,
-                            OkHttpDataSource.Factory(
-                                OkHttpClient
-                                    .Builder()
-                                    .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
-                                    .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                                    .followRedirects(true)
-                                    .followSslRedirects(true)
-                                    .dns(object : Dns {
-                                        override fun lookup(hostname: String): List<InetAddress> {
-                                            val addresses = Dns.SYSTEM.lookup(hostname)
-                                            return when (this@MusicService.ipVersion) {
-                                                IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
-                                                IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                                                IpVersion.AUTO -> addresses
-                                            }
-                                        }
-                                    })
-                                    .followAppProxy()
-                                    .build(),
-                            ),
+                            OkHttpDataSource.Factory(sharedStreamingOkHttpClient),
                         ),
                     ),
             ).setCacheWriteDataSinkFactory(null)
@@ -4891,6 +5081,12 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        stalledBufferJob?.cancel()
+        stalledBufferJob = null
+        progressPrefetchJob?.cancel()
+        progressPrefetchJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
         remotePlayTimerJob?.cancel()
         remotePlayTimerJob = null
         remoteConfigRepository.onPlaybackPlayingChanged(false)
@@ -5308,29 +5504,78 @@ class MusicService :
         return true
     }
 
-    // with "blend skips" on, the songs either side get their first seconds fetched ahead, so a skip either way starts at once
-    private fun prefetchNeighbours() {
+    /**
+     * Returns true when prefetching upcoming tracks is allowed: online, not in Offline Mode,
+     * app Data Saver is off, and either on Wi-Fi/unmetered or system Data Saver is disabled.
+     */
+    private fun canPrefetchNextTracks(): Boolean {
+        if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return false
+        if (!isNetworkConnected.value) return false
+        if (com.mochyy.mochymusic.utils.DataSaver.isActive(this)) return false
+        val cm = if (::connectivityManager.isInitialized) connectivityManager else return true
+        if (cm.isActiveNetworkMetered &&
+            cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Prefetches metadata/stream URLs and warms the initial audio bytes for the next 1-2 tracks
+     * (and previous track when skip-blend is enabled) so track transitions start almost instantly.
+     */
+    private fun prefetchNeighbours(immediate: Boolean = false) {
         prefetchJob?.cancel()
-        if (!skipBlend || com.mochyy.mochymusic.utils.OfflineMode.isOn || player.mediaItemCount == 0) return
-        // only songs youtube plays: a source module's stream is found and cached its own way
-        val youTubeFirst = sourceModules.order.value.firstOrNull { sourceModules.isUsable(it) } == com.mochyy.mochymusic.modules.SourceModules.YouTubeId
-        if (!youTubeFirst) return
-        // data saver keeps it to the next one, the extra songs are only worth it on a connection that doesn't count
-        val ahead = if (com.mochyy.mochymusic.utils.DataSaver.isActive(this)) 1 else blendAhead
-        val upcoming = upcomingIndices(ahead)
-        // the next one first, then back, then the rest coming up
-        val ids = (upcoming.take(1) + player.previousMediaItemIndex + upcoming.drop(1))
+        if (!canPrefetchNextTracks() || player.mediaItemCount == 0) return
+
+        val isMetered = ::connectivityManager.isInitialized && connectivityManager.isActiveNetworkMetered
+        val aheadCount = when {
+            isMetered -> 1
+            skipBlend -> blendAhead.coerceAtLeast(2)
+            else -> 2
+        }
+        val upcoming = upcomingIndices(aheadCount)
+        val candidateIndices = buildList {
+            addAll(upcoming.take(1))
+            if (skipBlend && !isMetered) {
+                val prev = player.previousMediaItemIndex
+                if (prev != C.INDEX_UNSET) add(prev)
+            }
+            addAll(upcoming.drop(1))
+        }
+        val itemsToPrefetch = candidateIndices
             .filter { it != C.INDEX_UNSET && it < player.mediaItemCount }
-            .map { player.getMediaItemAt(it).mediaId }
             .distinct()
-        if (ids.isEmpty()) return
+            .map { player.getMediaItemAt(it) }
+        if (itemsToPrefetch.isEmpty()) return
+
+        val warmBytes = if (isMetered) 256L * 1024L else PrefetchBytes
+        val youTubeFirst = skipBlend &&
+            sourceModules.order.value.firstOrNull { sourceModules.isUsable(it) } == com.mochyy.mochymusic.modules.SourceModules.YouTubeId
+
         prefetchJob = scope.launch(Dispatchers.IO) {
-            // the playing song's own start gets the network first
-            delay(PrefetchDelayMs)
-            for (id in ids) {
-                if (!isActive) break
+            // Give the currently starting track priority on the network unless triggered at 60% progress
+            if (!immediate) delay(PrefetchDelayMs)
+            for (item in itemsToPrefetch) {
+                if (!isActive || !canPrefetchNextTracks()) break
+                val id = item.mediaId
                 if (id.startsWith("LOCAL_") || isFullyDownloaded(id) || com.mochyy.mochymusic.link.PhoneFiles.has(id)) continue
-                runCatching { warmStart(id) }.onFailure { Timber.tag(TAG).d(it, "Couldn't fetch the start of $id ahead") }
+
+                runCatching {
+                    val metadata = resolveMediaMetadataFor(id, item)
+                    val resolved = metadata?.let {
+                        audioSourceResolver.resolve(it, emitUnavailableUiNotice = false)
+                    } as? com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream
+
+                    if (resolved != null && resolved.sourceType != com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE) {
+                        warmAuthorizedStream(id, resolved.uri, warmBytes)
+                    } else if (youTubeFirst) {
+                        warmStart(id, warmBytes)
+                    }
+                }.onFailure {
+                    Timber.tag(TAG).d(it, "Prefetch skipped for $id")
+                }
             }
         }
     }
@@ -5351,27 +5596,69 @@ class MusicService :
         return found
     }
 
+    /**
+     * Warms the first [bytesToWarm] bytes of an authorized remote stream into [playerCache] using
+     * the exact cache key and headers used by [routeStream], so next-track playback starts immediately.
+     */
+    private fun warmAuthorizedStream(mediaId: String, streamUrl: String, bytesToWarm: Long) {
+        if (!streamUrl.startsWith("http://", ignoreCase = true) &&
+            !streamUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+        val uriTag = streamUrl.hashCode().toUInt().toString(16)
+        val cacheKey = "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
+        if (playerCache.isCached(cacheKey, 0, bytesToWarm)) return
+
+        val headers = mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        )
+        moduleStreamHeaders[cacheKey] = headers
+
+        val source = createCacheDataSource().createDataSource()
+        try {
+            source.open(
+                androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(streamUrl.toUri())
+                    .setKey(cacheKey)
+                    .setLength(bytesToWarm)
+                    .setHttpRequestHeaders(headers)
+                    .build(),
+            )
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            while (total < bytesToWarm) {
+                val read = source.read(buffer, 0, buffer.size)
+                if (read == C.RESULT_END_OF_INPUT) break
+                total += read
+            }
+            Timber.tag(TAG).d("Prefetched ${total / 1024} KB for upcoming track $mediaId")
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
     // reads a song's first bytes through the player's own data source, which keeps them in the player's cache
-    private fun warmStart(mediaId: String) {
-        if (playerCache.isCached(mediaId, 0, PrefetchBytes)) return
+    private fun warmStart(mediaId: String, bytesToWarm: Long = PrefetchBytes) {
+        if (playerCache.isCached(mediaId, 0, bytesToWarm)) return
         val source = createDataSourceFactory().createDataSource()
         try {
             source.open(
                 androidx.media3.datasource.DataSpec.Builder()
                     .setUri(mediaId.toUri())
                     .setKey(mediaId)
-                    .setLength(PrefetchBytes)
+                    .setLength(bytesToWarm)
                     .build(),
             )
             val buffer = ByteArray(32 * 1024)
             var total = 0L
-            while (total < PrefetchBytes) {
+            while (total < bytesToWarm) {
                 val read = source.read(buffer, 0, buffer.size)
                 if (read == C.RESULT_END_OF_INPUT) break
                 total += read
             }
         } finally {
-            source.close()
+            runCatching { source.close() }
         }
     }
 
@@ -6277,6 +6564,13 @@ class MusicService :
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
         const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
         const val MAX_CONSECUTIVE_ERR = 5
+        const val AUTOPLAY_BATCH_SIZE = 8
+        private val AUTOPLAY_MOOD_TOKENS = listOf(
+            "lofi", "lo-fi", "slowed", "reverb", "acoustic", "unplugged", "live",
+            "remix", "club", "dance", "party", "sad", "chill", "romantic", "instrumental",
+            "piano", "guitar", "jazz", "classical", "rock", "metal", "indie", "hip hop",
+            "rap", "bollywood", "hindi", "punjabi", "retro", "90s", "80s", "2000s",
+        )
         // Keep at least this many songs queued after the current one.
         private const val QUEUE_RUNWAY_SIZE = 5
         private const val MAX_RUNWAY_ATTEMPTS = 3

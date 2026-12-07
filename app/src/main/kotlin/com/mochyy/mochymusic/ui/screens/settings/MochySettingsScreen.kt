@@ -32,12 +32,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +76,7 @@ import com.mochyy.mochymusic.ui.screens.search.searchTopBarHeight
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import com.mochyy.mochymusic.utils.rememberPreference
 
+@Immutable
 private data class SettingsEntry(
     val title: String,
     val page: String,
@@ -271,6 +277,7 @@ private val SettingsIndex = listOf(
     SettingsEntry("About", "About", com.mochyy.mochymusic.ui.screens.ai.ROUTE_ABOUT_SETTINGS, "about asl beats version creator developer arpan sahil lakra asl credits license"),
 )
 
+@Immutable
 private data class RecommendedSetting(
     val titleRes: Int,
     val breadcrumbRes: Int,
@@ -322,32 +329,34 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
     val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
     var showMyAslIdDialog by remember { mutableStateOf(false) }
     // on a wide screen the list stays put and its pages open beside it
-    val open: (String) -> Unit = { route ->
-        val snapshot = remoteRepo?.snapshot?.value
-        when {
-            route == "remote_privacy_policy" -> {
-                com.mochyy.mochymusic.remote.openExternalUrlSafely(
-                    settingsContext,
-                    com.mochyy.mochymusic.remote.SupabaseConfig.PRIVACY_POLICY_URL,
-                )
+    val open: (String) -> Unit = remember(remoteRepo, settingsContext, pane, navController) {
+        { route ->
+            val snapshot = remoteRepo?.snapshot?.value
+            when {
+                route == "remote_privacy_policy" -> {
+                    com.mochyy.mochymusic.remote.openExternalUrlSafely(
+                        settingsContext,
+                        com.mochyy.mochymusic.remote.SupabaseConfig.PRIVACY_POLICY_URL,
+                    )
+                }
+                route == "remote_my_asl_id" -> {
+                    showMyAslIdDialog = true
+                }
+                route == "crossmix_settings" && snapshot != null && !snapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE) -> {
+                    android.widget.Toast.makeText(
+                        settingsContext,
+                        snapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+                pane != null -> navController.openSettingsPage(route)
+                else -> navController.navigate(route)
             }
-            route == "remote_my_asl_id" -> {
-                showMyAslIdDialog = true
-            }
-            route == "crossmix_settings" && snapshot != null && !snapshot.isFeatureEnabled(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE) -> {
-                android.widget.Toast.makeText(
-                    settingsContext,
-                    snapshot.featureDisabledMessage(com.mochyy.mochymusic.remote.RemoteConfigSnapshot.FLAG_CROSSFADE),
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-            }
-            pane != null -> navController.openSettingsPage(route)
-            else -> navController.navigate(route)
         }
     }
 
     if (showMyAslIdDialog) {
-        val observedShortId = remoteRepo?.shortUserId?.collectAsState()?.value.orEmpty()
+        val observedShortId = remoteRepo?.shortUserId?.collectAsStateWithLifecycle()?.value.orEmpty()
         val shortAslId = observedShortId.take(12)
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showMyAslIdDialog = false },
@@ -413,17 +422,19 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
     val recommendedItem = remember { RecommendedOptions.random() }
 
     val context = LocalContext.current
-    val results = remember(query.text, context) {
+    val results by produceState(initialValue = emptyList<SettingsEntry>(), query.text, context) {
         val q = query.text.trim()
-        if (q.isBlank()) {
+        value = if (q.isBlank()) {
             emptyList()
         } else {
-            SettingsIndex.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    (it.titleRes ?: LocalizedSettingsTitles[it.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-                    (it.pageRes ?: LocalizedSettingsPages[it.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-                    it.keywords.contains(q, ignoreCase = true) ||
-                    it.page.contains(q, ignoreCase = true)
+            withContext(Dispatchers.Default) {
+                SettingsIndex.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        (it.titleRes ?: LocalizedSettingsTitles[it.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
+                        (it.pageRes ?: LocalizedSettingsPages[it.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
+                        it.keywords.contains(q, ignoreCase = true) ||
+                        it.page.contains(q, ignoreCase = true)
+                }
             }
         }
     }
@@ -481,47 +492,49 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                         )
                     } else {
                         results.forEach { entry ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(BubbleColor)
-                                    .clickable {
-                                        SettingsHighlight.pending = entry.highlightKey
-                                        open(entry.route)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(IconBgColor),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.settings),
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(11.dp))
-                                    Column {
-                                        Text(
-                                            text = (entry.titleRes ?: LocalizedSettingsTitles[entry.title])?.let { stringResource(it) } ?: entry.title,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 16.sp,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = (entry.pageRes ?: LocalizedSettingsPages[entry.page])?.let { stringResource(it) } ?: entry.page,
-                                            fontFamily = InterFontFamily,
-                                            fontSize = 12.sp,
-                                            color = Color.White.copy(alpha = 0.55f)
-                                        )
+                            key(entry.route, entry.title) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(BubbleColor)
+                                        .clickable {
+                                            SettingsHighlight.pending = entry.highlightKey
+                                            open(entry.route)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(IconBgColor),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.settings),
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(11.dp))
+                                        Column {
+                                            Text(
+                                                text = (entry.titleRes ?: LocalizedSettingsTitles[entry.title])?.let { stringResource(it) } ?: entry.title,
+                                                fontFamily = InterFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 16.sp,
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = (entry.pageRes ?: LocalizedSettingsPages[entry.page])?.let { stringResource(it) } ?: entry.page,
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                color = Color.White.copy(alpha = 0.55f)
+                                            )
+                                        }
                                     }
                                 }
                             }

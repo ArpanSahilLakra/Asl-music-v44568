@@ -37,7 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -140,7 +140,7 @@ fun PlayerProgressSlider(
         sliderPosition = null
         sliderState.value = (pendingSeek ?: progress.value.position).toFloat()
     }
-    val transport = playerConnection.uiState.transportState.collectAsState()
+    val transport = playerConnection.uiState.transportState.collectAsStateWithLifecycle()
     val transportState = transport.value
     val seekBarStyle by com.mochyy.mochymusic.utils.rememberEnumPreference(
         com.mochyy.mochymusic.constants.SeekBarStyleKey,
@@ -167,9 +167,9 @@ fun PlayerProgressSlider(
     val loadingTrack by remember(buffering) {
         derivedStateOf { buffering && (!durationKnown || progress.value.position < LoadingStartWindowMs) }
     }
-    // Held back a moment, so a short rebuffer after a seek doesn't flash the bar.
-    val showBuffering by rememberSettled(buffering)
-    val showLoading by rememberSettled(loadingTrack)
+    // Held back ~400ms so brief seeks don't flash, and stopped immediately when player is hidden or playback starts.
+    val showBuffering by rememberSettled(active && buffering)
+    val showLoading by rememberSettled(active && loadingTrack)
     // the time strings change once a second, so only their texts recompose on a tick
     val elapsedText = remember {
         derivedStateOf { makeTimeString(sliderPosition ?: pendingSeek ?: progress.value.position) }
@@ -261,13 +261,18 @@ fun PlayerProgressSlider(
         val timeStyle = MaterialTheme.typography.labelMedium
         val restColor = Color.White.copy(alpha = TimeRestAlpha)
         AnimatedContent(
-            targetState = if (failureLabel != null) FailureKey else if (showLoading) LoadingKey else null,
+            targetState = if (failureLabel != null) FailureKey else if (showBuffering) LoadingKey else null,
             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
             label = "seekTimeLoading",
             modifier = Modifier.timeLift(expand, pivotX = 0f) { minOf(stretch.floatValue, 0f) },
         ) { state ->
             if (state == LoadingKey) {
-                LoadingLabel(style = timeStyle, color = restColor)
+                com.mochyy.mochymusic.ui.component.PacManBufferingIndicator(
+                    textStyle = timeStyle,
+                    textColor = restColor,
+                    pacManColor = MaterialTheme.colorScheme.primary,
+                    pelletColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             } else if (state == FailureKey) {
                 Text(
                     text = failureLabel ?: "Error",
@@ -434,8 +439,8 @@ private const val FailureKey = "\u0000failure"
 /** Buffering this close to the start of a track counts as the track loading. */
 private const val LoadingStartWindowMs = 1_500L
 
-/** How long a loading state has to last before it shows. */
-private const val LoadingShowDelayMs = 200L
+/** How long a buffering state has to last (~400 ms) before showing the loader. */
+private const val LoadingShowDelayMs = 400L
 
 /** [value], except a true only shows once it has held for [LoadingShowDelayMs]. False is instant. */
 @Composable

@@ -24,6 +24,7 @@ import com.music.innertube.models.filterVideoSongs
 import com.music.innertube.models.filterYoutubeShorts
 import com.music.innertube.pages.SearchSummary
 import com.music.innertube.pages.SearchSummaryPage
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.api.youtube.YouTubeDataApiRepository
 import com.mochyy.mochymusic.api.youtube.YouTubeDataApiResult
 import com.mochyy.mochymusic.api.ytmusic.DiscoveryResult
@@ -39,13 +40,27 @@ import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import timber.log.Timber
 import java.net.URLDecoder
 import javax.inject.Inject
 
 private const val DATA_API_CONTINUATION_PREFIX = "dataapi:"
 private const val FAST_API_CONTINUATION_PREFIX = "fastapi:"
+
+private data class SearchFilterPrefs(
+    val hideExplicit: Boolean,
+    val hideVideoSongs: Boolean,
+    val hideYoutubeShorts: Boolean,
+    val useFallback: Boolean,
+    val preferDataApi: Boolean,
+)
 
 @HiltViewModel
 class OnlineSearchViewModel
@@ -55,6 +70,7 @@ constructor(
     savedStateHandle: SavedStateHandle,
     private val dataApiRepository: YouTubeDataApiRepository,
     private val ytMusicBackendClient: YtMusicBackendClient,
+    private val searchCache: SearchCache,
 ) : ViewModel() {
     val query = try {
         URLDecoder.decode(savedStateHandle.get<String>("query")!!, "UTF-8")
@@ -62,134 +78,256 @@ constructor(
         savedStateHandle.get<String>("query")!!
     }
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
+    private val retryTrigger = MutableStateFlow(0)
+
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
+    var summaryError by mutableStateOf<String?>(null)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+    val filterErrors = mutableStateMapOf<String, String?>()
+    val loadingMoreMap = mutableStateMapOf<String, Boolean>()
+
+    private var loadMoreJob: Job? = null
+
+    fun retry() {
+        val activeFilter = filter.value
+        if (activeFilter == null) {
+            summaryPage = null
+            summaryError = null
+        } else {
+            viewStateMap.remove(activeFilter.value)
+            filterErrors.remove(activeFilter.value)
+        }
+        retryTrigger.value += 1
+    }
 
     init {
         viewModelScope.launch {
-            filter.collect { activeFilter ->
-                val useFallback = context.dataStore.get(UseYouTubeDataApiFallbackKey, true)
-                val preferDataApi = context.dataStore.get(PreferYouTubeDataApiSearchKey, false)
+            combine(filter, retryTrigger) { activeFilter, attempt ->
+                activeFilter to attempt
+            }.collectLatest { (activeFilter, attempt) ->
+                val bypassCache = attempt > 0
+                val prefs = withContext(Dispatchers.IO) { readFilterPrefs() }
 
                 if (activeFilter == null) {
                     if (summaryPage == null) {
-                        var loaded = loadSummaryFromFastApi()
-                        if (!loaded && preferDataApi && dataApiRepository.isKeyConfigured()) {
-                            loaded = loadSummaryFromDataApi()
-                        }
-                        if (!loaded) {
-                            YouTube
-                                .searchSummary(query)
-                                .onSuccess { page ->
-                                    val filtered = applySummaryFilters(page)
-                                    val hasItems = filtered.summaries.any { it.items.isNotEmpty() }
-                                    if (hasItems) {
-                                        summaryPage = filtered
-                                        loaded = true
-                                    }
-                                }.onFailure {
-                                    reportException(it)
-                                }
-                        }
-                        if (!loaded && useFallback && dataApiRepository.isKeyConfigured()) {
-                            loaded = loadSummaryFromDataApi()
-                        }
-                        if (!loaded && summaryPage == null) {
-                            summaryPage = SearchSummaryPage(emptyList())
-                        }
+                        loadSummary(prefs, bypassCache)
                     }
                 } else {
                     if (viewStateMap[activeFilter.value] == null) {
-                        val supportsDataApi =
-                            activeFilter.value == FILTER_SONG.value ||
-                                activeFilter.value == FILTER_VIDEO.value
-
-                        var loaded = loadFilterFromFastApi(activeFilter)
-                        if (!loaded && preferDataApi && supportsDataApi && dataApiRepository.isKeyConfigured()) {
-                            loaded = loadFilterFromDataApi(activeFilter.value)
-                        }
-                        if (!loaded) {
-                            YouTube
-                                .search(query, activeFilter)
-                                .onSuccess { result ->
-                                    val filteredItems = applyItemFilters(result.items.distinctBy { it.id })
-                                    if (filteredItems.isNotEmpty() || !supportsDataApi || !useFallback) {
-                                        viewStateMap[activeFilter.value] = ItemsPage(
-                                            items = filteredItems,
-                                            continuation = result.continuation,
-                                        )
-                                        loaded = true
-                                    }
-                                }.onFailure {
-                                    reportException(it)
-                                }
-                        }
-                        if (!loaded && supportsDataApi && useFallback && dataApiRepository.isKeyConfigured()) {
-                            loaded = loadFilterFromDataApi(activeFilter.value)
-                        }
-                        if (!loaded && viewStateMap[activeFilter.value] == null) {
-                            viewStateMap[activeFilter.value] = ItemsPage(emptyList(), null)
-                        }
+                        loadFilter(activeFilter, prefs, bypassCache)
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun loadSummary(prefs: SearchFilterPrefs, bypassCache: Boolean) {
+        summaryError = null
+        val cacheKey = "summary|$query|${prefs.hideExplicit}|${prefs.hideVideoSongs}|${prefs.hideYoutubeShorts}"
+        if (!bypassCache) {
+            searchCache.getSummary(cacheKey)?.let { cached ->
+                summaryPage = cached
+                return
+            }
+        }
+
+        val (resultPage, hadError) = withContext(Dispatchers.IO) {
+            var page: SearchSummaryPage? = loadSummaryFromFastApi(prefs)
+            var networkFailed = false
+
+            if (page == null && prefs.preferDataApi && dataApiRepository.isKeyConfigured()) {
+                page = loadSummaryFromDataApi(prefs)
+            }
+            if (page == null) {
+                val ytResult = YouTube.searchSummary(query)
+                ytResult.onSuccess { raw ->
+                    val filtered = withContext(Dispatchers.Default) { applySummaryFilters(raw, prefs) }
+                    if (filtered.summaries.any { it.items.isNotEmpty() }) {
+                        page = filtered
+                    }
+                }.onFailure { err ->
+                    networkFailed = true
+                    Timber.tag(TAG).w(err, "Search summary failed for '$query'")
+                    reportException(err)
+                }
+            }
+            if (page == null && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
+                page = loadSummaryFromDataApi(prefs)
+            }
+            page to networkFailed
+        }
+
+        if (resultPage != null) {
+            searchCache.putSummary(cacheKey, resultPage)
+            summaryPage = resultPage
+            summaryError = null
+        } else if (hadError) {
+            summaryError = context.getString(R.string.search_network_error)
+        } else {
+            summaryPage = SearchSummaryPage(emptyList())
+            summaryError = null
+        }
+    }
+
+    private suspend fun loadFilter(
+        activeFilter: YouTube.SearchFilter,
+        prefs: SearchFilterPrefs,
+        bypassCache: Boolean,
+    ) {
+        val filterKey = activeFilter.value
+        filterErrors.remove(filterKey)
+        val cacheKey = "filter|$query|$filterKey|${prefs.hideExplicit}|${prefs.hideVideoSongs}|${prefs.hideYoutubeShorts}"
+        if (!bypassCache) {
+            searchCache.getFilterPage(cacheKey)?.let { cached ->
+                viewStateMap[filterKey] = cached
+                return
+            }
+        }
+
+        val (resultPage, hadError) = withContext(Dispatchers.IO) {
+            val supportsDataApi =
+                filterKey == FILTER_SONG.value || filterKey == FILTER_VIDEO.value
+
+            var page: ItemsPage? = loadFilterFromFastApi(activeFilter, prefs)
+            var networkFailed = false
+
+            if (page == null && prefs.preferDataApi && supportsDataApi && dataApiRepository.isKeyConfigured()) {
+                page = loadFilterFromDataApi(prefs)
+            }
+            if (page == null) {
+                val ytResult = YouTube.search(query, activeFilter)
+                ytResult.onSuccess { result ->
+                    val filteredItems = withContext(Dispatchers.Default) {
+                        applyItemFilters(result.items.distinctBy { it.id }, prefs)
+                    }
+                    if (filteredItems.isNotEmpty() || !supportsDataApi || !prefs.useFallback) {
+                        page = ItemsPage(
+                            items = filteredItems,
+                            continuation = result.continuation,
+                        )
+                    }
+                }.onFailure { err ->
+                    networkFailed = true
+                    Timber.tag(TAG).w(err, "Filtered search failed for '$query' ($filterKey)")
+                    reportException(err)
+                }
+            }
+            if (page == null && supportsDataApi && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
+                page = loadFilterFromDataApi(prefs)
+            }
+            page to networkFailed
+        }
+
+        if (resultPage != null) {
+            if (resultPage.items.isNotEmpty()) {
+                searchCache.putFilterPage(cacheKey, resultPage)
+            }
+            viewStateMap[filterKey] = resultPage
+            filterErrors.remove(filterKey)
+        } else if (hadError) {
+            filterErrors[filterKey] = context.getString(R.string.search_network_error)
+        } else {
+            viewStateMap[filterKey] = ItemsPage(emptyList(), null)
+            filterErrors.remove(filterKey)
         }
     }
 
     fun loadMore() {
         val activeFilterObj = filter.value ?: return
         val activeFilter = activeFilterObj.value
-        viewModelScope.launch {
-            val viewState = viewStateMap[activeFilter] ?: return@launch
-            val continuation = viewState.continuation ?: return@launch
-            if (continuation.startsWith(FAST_API_CONTINUATION_PREFIX)) {
-                val offset = continuation.removePrefix(FAST_API_CONTINUATION_PREFIX).toIntOrNull() ?: return@launch
-                val backendFilter = mapFilterToFastApiName(activeFilterObj)
-                val result = ytMusicBackendClient.search(query, filter = backendFilter, limit = 20, offset = offset)
-                if (result is DiscoveryResult.Success) {
-                    val mapped = mapFastApiItems(result.data, backendFilter)
-                    val newItems = applyItemFilters(mapped)
-                    viewStateMap[activeFilter] = ItemsPage(
-                        items = (viewState.items + newItems).distinctBy { it.id },
-                        continuation = result.data.continuation?.let { "$FAST_API_CONTINUATION_PREFIX$it" },
-                    )
-                }
-                return@launch
-            }
+        // Prevent duplicate concurrent continuation fetches
+        if (loadingMoreMap[activeFilter] == true) return
+        val currentPage = viewStateMap[activeFilter] ?: return
+        val continuation = currentPage.continuation ?: return
 
-            if (continuation.startsWith(DATA_API_CONTINUATION_PREFIX)) {
-                val token = continuation.removePrefix(DATA_API_CONTINUATION_PREFIX)
-                val result = dataApiRepository.searchMusicVideos(query, pageToken = token)
-                if (result is YouTubeDataApiResult.Success) {
-                    val newItems = applyItemFilters(result.data.songs)
-                    viewStateMap[activeFilter] = ItemsPage(
-                        items = (viewState.items + newItems).distinctBy { it.id },
-                        continuation = result.data.nextPageToken?.let { "$DATA_API_CONTINUATION_PREFIX$it" },
-                    )
-                }
-                return@launch
-            }
+        loadingMoreMap[activeFilter] = true
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
+            try {
+                val prefs = withContext(Dispatchers.IO) { readFilterPrefs() }
+                val updatedPage = withContext(Dispatchers.IO) {
+                    when {
+                        continuation.startsWith(FAST_API_CONTINUATION_PREFIX) -> {
+                            val offset = continuation.removePrefix(FAST_API_CONTINUATION_PREFIX).toIntOrNull()
+                                ?: return@withContext null
+                            val backendFilter = mapFilterToFastApiName(activeFilterObj)
+                            val result = ytMusicBackendClient.search(
+                                query,
+                                filter = backendFilter,
+                                limit = 20,
+                                offset = offset,
+                            )
+                            if (result is DiscoveryResult.Success) {
+                                val newItems = withContext(Dispatchers.Default) {
+                                    applyItemFilters(mapFastApiItems(result.data, backendFilter), prefs)
+                                }
+                                ItemsPage(
+                                    items = (currentPage.items + newItems).distinctBy { it.id },
+                                    continuation = result.data.continuation?.let { "$FAST_API_CONTINUATION_PREFIX$it" },
+                                )
+                            } else {
+                                null
+                            }
+                        }
 
-            val searchResult =
-                YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
-            val newItems = applyItemFilters(searchResult.items)
-            viewStateMap[activeFilter] = ItemsPage(
-                (viewState.items + newItems).distinctBy { it.id },
-                searchResult.continuation,
-            )
+                        continuation.startsWith(DATA_API_CONTINUATION_PREFIX) -> {
+                            val token = continuation.removePrefix(DATA_API_CONTINUATION_PREFIX)
+                            val result = dataApiRepository.searchMusicVideos(query, pageToken = token)
+                            if (result is YouTubeDataApiResult.Success) {
+                                val newItems = withContext(Dispatchers.Default) {
+                                    applyItemFilters(result.data.songs, prefs)
+                                }
+                                ItemsPage(
+                                    items = (currentPage.items + newItems).distinctBy { it.id },
+                                    continuation = result.data.nextPageToken?.let { "$DATA_API_CONTINUATION_PREFIX$it" },
+                                )
+                            } else {
+                                null
+                            }
+                        }
+
+                        else -> {
+                            val searchResult = YouTube.searchContinuation(continuation).getOrNull()
+                                ?: return@withContext null
+                            val newItems = withContext(Dispatchers.Default) {
+                                applyItemFilters(searchResult.items, prefs)
+                            }
+                            ItemsPage(
+                                items = (currentPage.items + newItems).distinctBy { it.id },
+                                continuation = searchResult.continuation,
+                            )
+                        }
+                    }
+                }
+                if (updatedPage != null) {
+                    viewStateMap[activeFilter] = updatedPage
+                    val cacheKey = "filter|$query|$activeFilter|${prefs.hideExplicit}|${prefs.hideVideoSongs}|${prefs.hideYoutubeShorts}"
+                    searchCache.putFilterPage(cacheKey, updatedPage)
+                }
+            } finally {
+                loadingMoreMap[activeFilter] = false
+            }
         }
     }
 
-    private suspend fun loadSummaryFromFastApi(): Boolean {
+    private fun readFilterPrefs(): SearchFilterPrefs = SearchFilterPrefs(
+        hideExplicit = context.dataStore.get(HideExplicitKey, false),
+        hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false),
+        hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true),
+        useFallback = context.dataStore.get(UseYouTubeDataApiFallbackKey, true),
+        preferDataApi = context.dataStore.get(PreferYouTubeDataApiSearchKey, false),
+    )
+
+    private suspend fun loadSummaryFromFastApi(prefs: SearchFilterPrefs): SearchSummaryPage? {
         return when (val res = ytMusicBackendClient.search(query, filter = null, limit = 25, offset = 0)) {
-            is DiscoveryResult.Success -> {
+            is DiscoveryResult.Success -> withContext(Dispatchers.Default) {
                 val data = res.data
                 val sections = buildList {
-                    val songs = applySongFilters(data.items.map { it.toSongItem() })
+                    val songs = applySongFilters(data.items.map { it.toSongItem() }, prefs)
                     if (songs.isNotEmpty()) {
                         add(SearchSummary("Songs", songs))
                     }
-                    val albums = applyItemFilters(data.albums.map { it.toAlbumItem() })
+                    val albums = applyItemFilters(data.albums.map { it.toAlbumItem() }, prefs)
                     if (albums.isNotEmpty()) {
                         add(SearchSummary("Albums", albums))
                     }
@@ -202,33 +340,32 @@ constructor(
                         add(SearchSummary("Playlists", playlists))
                     }
                 }
-                if (sections.isNotEmpty()) {
-                    summaryPage = SearchSummaryPage(sections)
-                    true
-                } else {
-                    false
-                }
+                sections.takeIf { it.isNotEmpty() }?.let { SearchSummaryPage(it) }
             }
-            is DiscoveryResult.Error -> false
+
+            is DiscoveryResult.Error -> null
         }
     }
 
-    private suspend fun loadFilterFromFastApi(searchFilter: YouTube.SearchFilter): Boolean {
+    private suspend fun loadFilterFromFastApi(
+        searchFilter: YouTube.SearchFilter,
+        prefs: SearchFilterPrefs,
+    ): ItemsPage? {
         val backendFilter = mapFilterToFastApiName(searchFilter)
         return when (val res = ytMusicBackendClient.search(query, filter = backendFilter, limit = 20, offset = 0)) {
-            is DiscoveryResult.Success -> {
-                val items = applyItemFilters(mapFastApiItems(res.data, backendFilter).distinctBy { it.id })
+            is DiscoveryResult.Success -> withContext(Dispatchers.Default) {
+                val items = applyItemFilters(mapFastApiItems(res.data, backendFilter).distinctBy { it.id }, prefs)
                 if (items.isNotEmpty()) {
-                    viewStateMap[searchFilter.value] = ItemsPage(
+                    ItemsPage(
                         items = items,
                         continuation = res.data.continuation?.let { "$FAST_API_CONTINUATION_PREFIX$it" },
                     )
-                    true
                 } else {
-                    false
+                    null
                 }
             }
-            is DiscoveryResult.Error -> false
+
+            is DiscoveryResult.Error -> null
         }
     }
 
@@ -252,57 +389,55 @@ constructor(
         else -> data.items.map { it.toSongItem() }
     }
 
-    private suspend fun loadSummaryFromDataApi(): Boolean {
+    private suspend fun loadSummaryFromDataApi(prefs: SearchFilterPrefs): SearchSummaryPage? {
         return when (val result = dataApiRepository.searchMusicVideos(query)) {
-            is YouTubeDataApiResult.Success -> {
-                val filteredSongs = applySongFilters(result.data.songs)
+            is YouTubeDataApiResult.Success -> withContext(Dispatchers.Default) {
+                val filteredSongs = applySongFilters(result.data.songs, prefs)
                 if (filteredSongs.isNotEmpty()) {
-                    summaryPage = SearchSummaryPage(
-                        listOf(SearchSummary("Music videos", filteredSongs)),
-                    )
-                    true
+                    SearchSummaryPage(listOf(SearchSummary("Music videos", filteredSongs)))
                 } else {
-                    false
+                    null
                 }
             }
-            is YouTubeDataApiResult.Failure -> false
+
+            is YouTubeDataApiResult.Failure -> null
         }
     }
 
-    private suspend fun loadFilterFromDataApi(filterKey: String): Boolean {
+    private suspend fun loadFilterFromDataApi(prefs: SearchFilterPrefs): ItemsPage? {
         return when (val result = dataApiRepository.searchMusicVideos(query)) {
-            is YouTubeDataApiResult.Success -> {
-                val filteredSongs = applySongFilters(result.data.songs)
-                viewStateMap[filterKey] = ItemsPage(
-                    items = filteredSongs,
-                    continuation = result.data.nextPageToken?.let { "$DATA_API_CONTINUATION_PREFIX$it" },
-                )
-                filteredSongs.isNotEmpty()
+            is YouTubeDataApiResult.Success -> withContext(Dispatchers.Default) {
+                val filteredSongs = applySongFilters(result.data.songs, prefs)
+                if (filteredSongs.isNotEmpty()) {
+                    ItemsPage(
+                        items = filteredSongs,
+                        continuation = result.data.nextPageToken?.let { "$DATA_API_CONTINUATION_PREFIX$it" },
+                    )
+                } else {
+                    null
+                }
             }
-            is YouTubeDataApiResult.Failure -> false
+
+            is YouTubeDataApiResult.Failure -> null
         }
     }
 
-    private fun applySummaryFilters(page: SearchSummaryPage): SearchSummaryPage {
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
-        return page
-            .filterExplicit(hideExplicit)
-            .filterVideoSongs(hideVideoSongs)
-            .filterYoutubeShorts(hideYoutubeShorts)
-    }
+    private fun applySummaryFilters(page: SearchSummaryPage, prefs: SearchFilterPrefs): SearchSummaryPage =
+        page
+            .filterExplicit(prefs.hideExplicit)
+            .filterVideoSongs(prefs.hideVideoSongs)
+            .filterYoutubeShorts(prefs.hideYoutubeShorts)
 
-    private fun <T : YTItem> applyItemFilters(items: List<T>): List<T> {
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, true)
-        return items
-            .filterExplicit(hideExplicit)
-            .filterVideoSongs(hideVideoSongs)
-            .filterYoutubeShorts(hideYoutubeShorts)
-    }
+    private fun <T : YTItem> applyItemFilters(items: List<T>, prefs: SearchFilterPrefs): List<T> =
+        items
+            .filterExplicit(prefs.hideExplicit)
+            .filterVideoSongs(prefs.hideVideoSongs)
+            .filterYoutubeShorts(prefs.hideYoutubeShorts)
 
-    private fun applySongFilters(songs: List<SongItem>): List<SongItem> =
-        applyItemFilters(songs.distinctBy { it.id })
+    private fun applySongFilters(songs: List<SongItem>, prefs: SearchFilterPrefs): List<SongItem> =
+        applyItemFilters(songs.distinctBy { it.id }, prefs)
+
+    companion object {
+        private const val TAG = "OnlineSearchVM"
+    }
 }

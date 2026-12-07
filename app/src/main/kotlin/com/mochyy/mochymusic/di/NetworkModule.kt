@@ -2,20 +2,104 @@ package com.mochyy.mochymusic.di
 
 import android.content.Context
 import com.mochyy.mochymusic.utils.NetworkConnectivityObserver
+import com.mochyy.mochymusic.utils.followAppProxy
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import okhttp3.ConnectionPool
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import timber.log.Timber
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
+    private const val TAG = "NetworkModule"
+
     @Provides
     @Singleton
     fun provideNetworkConnectivityObserver(@ApplicationContext context: Context): NetworkConnectivityObserver {
         return NetworkConnectivityObserver(context)
+    }
+
+    /**
+     * Single shared, HTTP/2-capable pooled OkHttpClient for API, audio metadata, and streaming
+     * calls. Callers with custom timeouts derive lightweight clients via `.newBuilder()` so they
+     * reuse the same [ConnectionPool], dispatcher, and proxy configuration.
+     */
+    @Provides
+    @Singleton
+    fun provideSharedOkHttpClient(): OkHttpClient {
+        return OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .addInterceptor(SingleTransientRetryInterceptor())
+            .followAppProxy()
+            .build()
+    }
+
+    /**
+     * Retries idempotent GET/HEAD requests once on transient IO or 502/503/504 gateway errors.
+     * Never retries canceled calls, non-idempotent POST/PUT/DELETE, or 4xx client responses.
+     */
+    private class SingleTransientRetryInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            val isIdempotent = request.method.equals("GET", ignoreCase = true) ||
+                request.method.equals("HEAD", ignoreCase = true)
+
+            if (!isIdempotent) {
+                return chain.proceed(request)
+            }
+
+            var firstError: IOException? = null
+            var response: Response? = null
+            try {
+                response = chain.proceed(request)
+                if (response.code !in TRANSIENT_HTTP_CODES) {
+                    return response
+                }
+                Timber.tag(TAG).d("Transient HTTP ${response.code} for ${request.url.host}, retrying once")
+                response.close()
+                response = null
+            } catch (e: IOException) {
+                if (chain.call().isCanceled()) throw e
+                firstError = e
+                Timber.tag(TAG).d(e, "Transient IO failure for ${request.url.host}, retrying once")
+            }
+
+            if (chain.call().isCanceled()) {
+                throw firstError ?: IOException("Request canceled before retry")
+            }
+
+            try {
+                Thread.sleep(200L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw firstError ?: IOException("Interrupted during retry backoff")
+            }
+
+            return try {
+                chain.proceed(request)
+            } catch (retryError: IOException) {
+                throw retryError
+            }
+        }
+
+        companion object {
+            private val TRANSIENT_HTTP_CODES = setOf(502, 503, 504)
+        }
     }
 }

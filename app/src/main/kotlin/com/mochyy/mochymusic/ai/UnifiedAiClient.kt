@@ -36,10 +36,14 @@ class AiKeyMissingException(
 @Singleton
 class UnifiedAiClient @Inject constructor(
     private val keyStore: AiKeyStore,
+    private val sharedHttpClient: OkHttpClient,
 ) {
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+    /** Secondary constructor preserved for standalone unit tests without Hilt. */
+    constructor(keyStore: AiKeyStore) : this(keyStore, OkHttpClient())
+
+    private val httpClient: OkHttpClient = sharedHttpClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -102,6 +106,72 @@ class UnifiedAiClient @Inject constructor(
         )
         emit(fullReply)
     }.flowOn(Dispatchers.IO)
+
+    /**
+     * Invokes ONLY the user's already-configured BYOK provider in [AiKeyStore] with a short timeout.
+     * Never sends personal/device data, never uses any hardcoded key, and silently returns null
+     * when no BYOK key is configured or if anything fails so callers fall back to local logic.
+     */
+    suspend fun generateWithByokOnly(
+        prompt: String,
+        systemInstruction: String,
+        expectJson: Boolean = false,
+        temperature: Float = 0.35f,
+        timeoutMs: Long = 3_500L,
+    ): String? {
+        val cfg = keyStore.currentConfig()
+        if (!cfg.hasKey) return null
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val validated = validateConfig(cfg)
+                    val raw = when {
+                        validated.useBackendProxy -> callViaBackendProxy(
+                            cfg = validated,
+                            prompt = prompt,
+                            systemInstruction = systemInstruction,
+                            history = emptyList(),
+                            expectJson = expectJson,
+                            temperature = temperature,
+                            imageBase64 = null,
+                            audioBase64 = null,
+                        )
+                        validated.provider == AiProvider.GEMINI -> callGeminiDirect(
+                            cfg = validated,
+                            prompt = prompt,
+                            systemInstruction = systemInstruction,
+                            history = emptyList(),
+                            expectJson = expectJson,
+                            temperature = temperature,
+                            imageBase64 = null,
+                            audioBase64 = null,
+                        )
+                        validated.provider == AiProvider.ANTHROPIC -> callAnthropicDirect(
+                            cfg = validated,
+                            prompt = prompt,
+                            systemInstruction = systemInstruction,
+                            history = emptyList(),
+                            temperature = temperature,
+                            imageBase64 = null,
+                            audioIncluded = false,
+                        )
+                        else -> callOpenAiCompatibleDirect(
+                            cfg = validated,
+                            prompt = prompt,
+                            systemInstruction = systemInstruction,
+                            history = emptyList(),
+                            expectJson = expectJson,
+                            temperature = temperature,
+                            imageBase64 = null,
+                            audioIncluded = false,
+                        )
+                    }
+                    val cleaned = if (expectJson) stripCodeFences(raw) else raw.trim()
+                    cleaned.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            }
+        }
+    }
 
     suspend fun testConnection(config: AiUserConfig): AiConnectionTestResult = withContext(Dispatchers.IO) {
         AiRepository.chat("Reply with OK.")

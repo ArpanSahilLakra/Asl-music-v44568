@@ -52,14 +52,14 @@ import com.mochyy.mochymusic.viewmodels.StorageViewModel
 
 const val StorageRoute = "storage_settings"
 
-// song cache limits on offer, in mb, -1 is no limit, the player's default is 1 gb
+// song cache limits on offer, in mb, -1 is no limit, the player's default is 512 mb
 private val CacheLimitSteps = listOf(0, 256, 512, 1024, 2048, 4096, 8192, -1)
 
 @Composable
 fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hiltViewModel()) {
     val usage by viewModel.usage.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
-    val (cacheLimit, setCacheLimit) = rememberPreference(MaxSongCacheSizeKey, 1024)
+    val (cacheLimit, setCacheLimit) = rememberPreference(MaxSongCacheSizeKey, 512)
     // the player picked its limit when the app started; a new one only applies from the next start
     val startingLimit = remember { cacheLimit }
 

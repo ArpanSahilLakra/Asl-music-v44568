@@ -79,7 +79,7 @@ import com.mochyy.mochymusic.ui.utils.stableSystemBars
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.platform.LocalConfiguration
@@ -548,6 +548,7 @@ class MainActivity : ComponentActivity() {
                             val result = imageLoader.execute(
                                 ImageRequest.Builder(this@MainActivity)
                                     .data(song.thumbnailUrl)
+                                    .size(128, 128)
                                     .allowHardware(false)
                                     .memoryCachePolicy(CachePolicy.ENABLED)
                                     .diskCachePolicy(CachePolicy.ENABLED)
@@ -651,7 +652,7 @@ class MainActivity : ComponentActivity() {
 
                 // the tab lit in the bar is read off the back stack every time, never remembered:
                 // a page belongs to the tab page under it, however it was reached
-                val backStack by navController.currentBackStack.collectAsState()
+                val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
                 val selectedTabRoute by remember(navigationItems) {
                     derivedStateOf { com.mochyy.mochymusic.ui.component.owningTab(backStack, navigationItems) }
                 }
@@ -862,7 +863,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pauseListenHistory by rememberPreference(PauseListenHistoryKey, defaultValue = false)
-                val eventCount by remember(database) { database.eventCount() }.collectAsState(initial = 0)
+                val eventCount by remember(database) { database.eventCount() }.collectAsStateWithLifecycle(initialValue = 0)
                 val showHistoryButton = remember(pauseListenHistory, eventCount) {
                     !(pauseListenHistory && eventCount == 0)
                 }
@@ -879,10 +880,14 @@ class MainActivity : ComponentActivity() {
 
                 val setupCompleted by rememberPreference(com.mochyy.mochymusic.constants.SetupCompletedKey, false)
                 var forceShowSetup by remember { mutableStateOf(false) }
-                // Seeded once per process: a restored backup can say setup is done on an
-                // install that has never actually shown the wizard. Kept as state because
-                // finishing the wizard writes the marker and must dismiss it right away.
-                var onboardedHere by remember { mutableStateOf(hasOnboardedOnThisInstall(context)) }
+                // Checked off the main thread so cold start never blocks on PackageManager/file I/O.
+                // Null while checking avoids flashing onboarding when setupCompleted is already true.
+                var onboardedHere by remember { mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(context) {
+                    if (onboardedHere == null) {
+                        onboardedHere = withContext(Dispatchers.IO) { hasOnboardedOnThisInstall(context) }
+                    }
+                }
 
 
                 CompositionLocalProvider(
@@ -915,10 +920,12 @@ class MainActivity : ComponentActivity() {
                         ),
                     ) {
                         SetupWizardContainer(
-                            isVisible = !setupCompleted || !onboardedHere || forceShowSetup,
+                            isVisible = !setupCompleted || onboardedHere == false || forceShowSetup,
                             onSetupCompleted = { username, uri ->
-                                markOnboardedOnThisInstall(context)
                                 onboardedHere = true
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    markOnboardedOnThisInstall(context)
+                                }
                                 coroutineScope.launch(Dispatchers.IO) {
                                     val savedUriStr = uri?.let { com.mochyy.mochymusic.ui.screens.profile.ProfileStore.copyPhoto(context, it) }.orEmpty()
 
@@ -1019,7 +1026,7 @@ class MainActivity : ComponentActivity() {
                                     val detailAccent = LocalDetailAccentColor.current.value
                                     val navScrimTint by androidx.compose.animation.animateColorAsState(
                                         targetValue = detailAccent ?: Color.Black,
-                                        animationSpec = tween(500),
+                                        animationSpec = tween(240),
                                         label = "navScrimTint"
                                     )
 
@@ -1210,56 +1217,89 @@ class MainActivity : ComponentActivity() {
                                         }.route,
 
                                         // each page slides by the tab it belongs to, not by its own route: an
-                                        // album open in the Library moves like the Library when you switch tabs
+                                        // album open in the Library moves like the Library when you switch tabs.
+                                        // Low-end / battery-saver devices use crisp fade-only transitions.
                                         enterTransition = {
                                             defaultMotionEnter {
-                                                val stack = navController.currentBackStack.value
-                                                val currentRouteIndex = tabOwnership.indexOf(targetState, stack)
-                                                val previousRouteIndex = tabOwnership.indexOf(initialState, stack)
+                                                val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
+                                                val reduceMotion = hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
+                                                    hw.isLowMemory ||
+                                                    hw.isBatterySaverActive
+                                                if (reduceMotion) {
+                                                    fadeIn(tween(150))
+                                                } else {
+                                                    val stack = navController.currentBackStack.value
+                                                    val currentRouteIndex = tabOwnership.indexOf(targetState, stack)
+                                                    val previousRouteIndex = tabOwnership.indexOf(initialState, stack)
 
-                                                if (currentRouteIndex == -1 || currentRouteIndex >= previousRouteIndex)
-                                                    slideInHorizontally { it / 8 } + fadeIn(tween(200))
-                                                else
-                                                    slideInHorizontally { -it / 8 } + fadeIn(tween(200))
+                                                    if (currentRouteIndex == -1 || currentRouteIndex >= previousRouteIndex)
+                                                        slideInHorizontally(tween(200)) { it / 10 } + fadeIn(tween(180))
+                                                    else
+                                                        slideInHorizontally(tween(200)) { -it / 10 } + fadeIn(tween(180))
+                                                }
                                             }
                                         },
 
                                         exitTransition = {
                                             defaultMotionExit {
-                                                val stack = navController.currentBackStack.value
-                                                val currentRouteIndex = tabOwnership.indexOf(initialState, stack)
-                                                val targetRouteIndex = tabOwnership.indexOf(targetState, stack)
+                                                val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
+                                                val reduceMotion = hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
+                                                    hw.isLowMemory ||
+                                                    hw.isBatterySaverActive
+                                                if (reduceMotion) {
+                                                    fadeOut(tween(150))
+                                                } else {
+                                                    val stack = navController.currentBackStack.value
+                                                    val currentRouteIndex = tabOwnership.indexOf(initialState, stack)
+                                                    val targetRouteIndex = tabOwnership.indexOf(targetState, stack)
 
-                                                if (targetRouteIndex == -1 || targetRouteIndex >= currentRouteIndex)
-                                                    slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
-                                                else
-                                                    slideOutHorizontally { it / 8 } + fadeOut(tween(200))
+                                                    if (targetRouteIndex == -1 || targetRouteIndex >= currentRouteIndex)
+                                                        slideOutHorizontally(tween(200)) { -it / 10 } + fadeOut(tween(180))
+                                                    else
+                                                        slideOutHorizontally(tween(200)) { it / 10 } + fadeOut(tween(180))
+                                                }
                                             }
                                         },
 
                                         popEnterTransition = {
                                             defaultMotionEnter {
-                                                val stack = navController.currentBackStack.value
-                                                val currentRouteIndex = tabOwnership.indexOf(targetState, stack)
-                                                val previousRouteIndex = tabOwnership.indexOf(initialState, stack)
+                                                val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
+                                                val reduceMotion = hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
+                                                    hw.isLowMemory ||
+                                                    hw.isBatterySaverActive
+                                                if (reduceMotion) {
+                                                    fadeIn(tween(150))
+                                                } else {
+                                                    val stack = navController.currentBackStack.value
+                                                    val currentRouteIndex = tabOwnership.indexOf(targetState, stack)
+                                                    val previousRouteIndex = tabOwnership.indexOf(initialState, stack)
 
-                                                if (previousRouteIndex != -1 && previousRouteIndex < currentRouteIndex)
-                                                    slideInHorizontally { it / 8 } + fadeIn(tween(200))
-                                                else
-                                                    slideInHorizontally { -it / 8 } + fadeIn(tween(200))
+                                                    if (previousRouteIndex != -1 && previousRouteIndex < currentRouteIndex)
+                                                        slideInHorizontally(tween(200)) { it / 10 } + fadeIn(tween(180))
+                                                    else
+                                                        slideInHorizontally(tween(200)) { -it / 10 } + fadeIn(tween(180))
+                                                }
                                             }
                                         },
 
                                         popExitTransition = {
                                             defaultMotionExit {
-                                                val stack = navController.currentBackStack.value
-                                                val currentRouteIndex = tabOwnership.indexOf(initialState, stack)
-                                                val targetRouteIndex = tabOwnership.indexOf(targetState, stack)
+                                                val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
+                                                val reduceMotion = hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
+                                                    hw.isLowMemory ||
+                                                    hw.isBatterySaverActive
+                                                if (reduceMotion) {
+                                                    fadeOut(tween(150))
+                                                } else {
+                                                    val stack = navController.currentBackStack.value
+                                                    val currentRouteIndex = tabOwnership.indexOf(initialState, stack)
+                                                    val targetRouteIndex = tabOwnership.indexOf(targetState, stack)
 
-                                                if (currentRouteIndex != -1 && currentRouteIndex < targetRouteIndex)
-                                                    slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
-                                                else
-                                                    slideOutHorizontally { it / 8 } + fadeOut(tween(200))
+                                                    if (currentRouteIndex != -1 && currentRouteIndex < targetRouteIndex)
+                                                        slideOutHorizontally(tween(200)) { -it / 10 } + fadeOut(tween(180))
+                                                    else
+                                                        slideOutHorizontally(tween(200)) { it / 10 } + fadeOut(tween(180))
+                                                }
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -1337,9 +1377,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val remoteSnapshot by remoteConfigRepository.snapshot.collectAsState()
-                    val remoteUserState by remoteConfigRepository.userState.collectAsState()
-                    val privacyAccepted by remoteConfigRepository.privacyConsentAccepted.collectAsState()
+                    val remoteSnapshot by remoteConfigRepository.snapshot.collectAsStateWithLifecycle()
+                    val remoteUserState by remoteConfigRepository.userState.collectAsStateWithLifecycle()
+                    val privacyAccepted by remoteConfigRepository.privacyConsentAccepted.collectAsStateWithLifecycle()
                     val remoteHandlesUpdate = remoteUserState.isCurrentlyBanned() ||
                         !privacyAccepted ||
                         remoteSnapshot.shouldShowMaintenance() ||

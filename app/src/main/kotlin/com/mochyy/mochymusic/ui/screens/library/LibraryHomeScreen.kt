@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.mochyy.mochymusic.ui.menu.rememberResyncAll
 import com.mochyy.mochymusic.LocalPlayerAwareWindowInsets
@@ -67,18 +67,18 @@ fun LibraryHomeScreen(
     val playerConnection = LocalPlayerConnection.current
     val menuState = LocalMenuState.current
 
-    val pinnedItems by viewModel.pinnedItems.collectAsState()
-    val songs by viewModel.songs.collectAsState()
-    val artists by viewModel.artists.collectAsState()
-    val albums by viewModel.albums.collectAsState()
-    val playlists by viewModel.playlists.collectAsState()
-    val likedSongs by viewModel.likedSongs.collectAsState()
-    val importedSources by viewModel.importedSources.collectAsState()
-    val playlistSources by viewModel.playlistSources.collectAsState()
-    val importedAlbums by viewModel.importedAlbums.collectAsState()
-    val importProgress by viewModel.importProgress.collectAsState()
-    val downloads by importViewModel.downloads.collectAsState()
-    val localImports by importViewModel.localImports.collectAsState()
+    val pinnedItems by viewModel.pinnedItems.collectAsStateWithLifecycle()
+    val songs by viewModel.songs.collectAsStateWithLifecycle()
+    val artists by viewModel.artists.collectAsStateWithLifecycle()
+    val albums by viewModel.albums.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val likedSongs by viewModel.likedSongs.collectAsStateWithLifecycle()
+    val importedSources by viewModel.importedSources.collectAsStateWithLifecycle()
+    val playlistSources by viewModel.playlistSources.collectAsStateWithLifecycle()
+    val importedAlbums by viewModel.importedAlbums.collectAsStateWithLifecycle()
+    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val downloads by importViewModel.downloads.collectAsStateWithLifecycle()
+    val localImports by importViewModel.localImports.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf(LibraryTab.All) }
     // only the open tab's shelf is collected; null while it is first read
@@ -86,8 +86,8 @@ fun LibraryHomeScreen(
     val localActions = rememberLocalImportActions(importViewModel)
 
     // read inside the Cached tab's rows only, so playback changes don't recompose this screen
-    val nowPlaying = playerConnection?.mediaMetadata?.collectAsState()
-    val isPlaying = playerConnection?.isEffectivelyPlaying?.collectAsState()
+    val nowPlaying = playerConnection?.mediaMetadata?.collectAsStateWithLifecycle()
+    val isPlaying = playerConnection?.isEffectivelyPlaying?.collectAsStateWithLifecycle()
 
     val profilePicStr by rememberPreference(ProfilePicUriKey, defaultValue = "")
 
@@ -103,16 +103,21 @@ fun LibraryHomeScreen(
     val services = remember(importedSources, playlists, playlistSources, importedAlbums) {
         importedServices(importedSources, playlists, playlistSources, importedAlbums)
     }
+    val artistCovers = remember(artists) { artists.take(4).map { it.artist.thumbnailUrl } }
+    val albumCovers = remember(albums) { albums.take(4).map { it.album.thumbnailUrl } }
+    val playlistCovers = remember(playlists) { playlists.take(2).flatMap { it.thumbnails } }
 
     val listState = rememberLazyListState()
     val glassState = remember { GlassState() }
     val collapse = rememberCollapseProgress(listState)
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
 
-    val openImportSheet = { menuState.showLibraryImportSheet() }
-    val openImportProgress = { navController.navigate(ImportProgressRoute) }
+    val openImportSheet = remember(menuState) { { menuState.showLibraryImportSheet() } }
+    val openImportProgress = remember(navController) { { navController.navigate(ImportProgressRoute) } }
     val resyncAll = rememberResyncAll(navController)
-    val openTransfer = { kind: TransferKind -> menuState.showTransferSheet(kind, importViewModel) }
+    val openTransfer = remember(menuState, importViewModel) {
+        { kind: TransferKind -> menuState.showTransferSheet(kind, importViewModel) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         LibraryScaffold(
@@ -137,7 +142,7 @@ fun LibraryHomeScreen(
             },
             bottomInset = bottomInset,
         ) {
-            item(key = "tabs") {
+            item(key = "tabs", contentType = "tabs") {
                 LibraryTabChips(
                     selected = tab,
                     onSelect = { tab = it },
@@ -168,11 +173,11 @@ fun LibraryHomeScreen(
                         pinnedItems = pinnedItems,
                         songs = songs,
                         artists = artists.size,
-                        artistCovers = artists.take(4).map { it.artist.thumbnailUrl },
+                        artistCovers = artistCovers,
                         albums = albums.size,
-                        albumCovers = albums.take(4).map { it.album.thumbnailUrl },
+                        albumCovers = albumCovers,
                         playlists = playlists.size,
-                        playlistCovers = playlists.take(2).flatMap { it.thumbnails },
+                        playlistCovers = playlistCovers,
                         likedSongs = likedSongs,
                         importBanner = {
                             LibraryImportBanner(
@@ -258,7 +263,7 @@ private fun LazyListScope.libraryProgressCards(
     localImports: TransferBatch,
     onOpen: (TransferKind) -> Unit,
 ) {
-    item(key = "progress_cards") {
+    item(key = "progress_cards", contentType = "progress_cards") {
         Column(modifier = Modifier.padding(horizontal = SearchHorizontalPadding)) {
             LibraryProgressCard(TransferKind.Downloads.title, downloads, onClick = { onOpen(TransferKind.Downloads) })
             LibraryProgressCard(TransferKind.LocalImport.title, localImports, onClick = { onOpen(TransferKind.LocalImport) })

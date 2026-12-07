@@ -331,7 +331,31 @@ private fun playerBehaviourItems(): List<SettingsItem> {
     val (skipSilence, onSkipSilenceChange) = rememberPreference(SkipSilenceKey, defaultValue = false)
     val (reportPlays, onReportPlaysChange) = rememberPreference(YtReportPlaysKey, defaultValue = true)
     val (persistentShuffle, onPersistentShuffleChange) = rememberPreference(PersistentShuffleAcrossQueuesKey, defaultValue = true)
+    val (smartSuggestions, onSmartSuggestionsChange) = rememberPreference(
+        com.mochyy.mochymusic.constants.SmartSuggestionsKey,
+        defaultValue = true,
+    )
+    val (smartAutoplay, onSmartAutoplayChange) = rememberPreference(
+        com.mochyy.mochymusic.constants.SmartAutoplayKey,
+        defaultValue = true,
+    )
     return listOf(
+        switchItem(
+            key = "Smart suggestions",
+            title = stringResource(R.string.settings_smart_suggestions),
+            description = stringResource(R.string.settings_smart_suggestions_desc),
+            icon = painterResource(R.drawable.trending_up),
+            checked = smartSuggestions,
+            onCheckedChange = onSmartSuggestionsChange,
+        ),
+        switchItem(
+            key = "Smart autoplay",
+            title = stringResource(R.string.settings_smart_autoplay),
+            description = stringResource(R.string.settings_smart_autoplay_desc),
+            icon = painterResource(R.drawable.queue_music),
+            checked = smartAutoplay,
+            onCheckedChange = onSmartAutoplayChange,
+        ),
         // shuffle stays on from one playlist to the next, like spotify, until it's turned off
         switchItem(
             key = "Keep shuffle on",

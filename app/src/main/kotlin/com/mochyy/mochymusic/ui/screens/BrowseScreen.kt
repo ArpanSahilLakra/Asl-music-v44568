@@ -4,24 +4,32 @@ package com.mochyy.mochymusic.ui.screens
 
  import androidx.compose.foundation.ExperimentalFoundationApi
  import androidx.compose.foundation.combinedClickable
+ import androidx.compose.foundation.layout.Box
  import androidx.compose.foundation.layout.asPaddingValues
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
  import androidx.compose.foundation.lazy.grid.GridCells
+ import androidx.compose.foundation.lazy.grid.GridItemSpan
  import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
  import androidx.compose.foundation.lazy.grid.items
  import androidx.compose.material3.ExperimentalMaterial3Api
  import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
  import androidx.compose.material3.Text
  import androidx.compose.material3.TopAppBar
  import androidx.compose.material3.TopAppBarScrollBehavior
  import androidx.compose.runtime.Composable
- import androidx.compose.runtime.collectAsState
  import androidx.compose.runtime.getValue
  import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.ui.Alignment
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.text.style.TextAlign
  import androidx.compose.ui.unit.dp
  import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  import androidx.navigation.NavController
  import com.music.innertube.models.AlbumItem
  import com.music.innertube.models.ArtistItem
@@ -54,11 +62,11 @@ package com.mochyy.mochymusic.ui.screens
 ) {
      val menuState = LocalMenuState.current
      val playerConnection = LocalPlayerConnection.current ?: return
-     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
-     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
-     val title by viewModel.title.collectAsState()
-     val items by viewModel.items.collectAsState()
+     val title by viewModel.title.collectAsStateWithLifecycle()
+     val items by viewModel.items.collectAsStateWithLifecycle()
 
      val coroutineScope = rememberCoroutineScope()
      val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
@@ -69,9 +77,40 @@ package com.mochyy.mochymusic.ui.screens
          columns = GridCells.Adaptive(minSize = GridThumbnailHeight + if (gridItemSize == GridItemSize.BIG) 24.dp else (-24).dp),
          contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
      ) {
-         distinctItems?.let { items ->
+         val resolvedItems = distinctItems
+         if (resolvedItems == null) {
              items(
-                 items = items,
+                 count = 8,
+                 key = { "browse_shimmer_$it" },
+                 contentType = { "shimmer" },
+             ) {
+                 ShimmerHost {
+                     GridItemPlaceHolder(fillMaxWidth = true)
+                 }
+             }
+         } else if (resolvedItems.isEmpty()) {
+             item(
+                 key = "browse_empty",
+                 span = { GridItemSpan(maxLineSpan) },
+                 contentType = "empty",
+             ) {
+                 Box(
+                     contentAlignment = Alignment.Center,
+                     modifier = Modifier
+                         .fillMaxWidth()
+                         .padding(horizontal = 32.dp, vertical = 64.dp),
+                 ) {
+                     Text(
+                         text = stringResource(R.string.search_no_results),
+                         style = MaterialTheme.typography.bodyMedium,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                         textAlign = TextAlign.Center,
+                     )
+                 }
+             }
+         } else {
+             items(
+                 items = resolvedItems,
                  key = { it.id },
                  contentType = { it::class }
              ) { item ->
@@ -128,14 +167,6 @@ package com.mochyy.mochymusic.ui.screens
                              }
                          )
                  )
-             }
-
-             if (items.isEmpty()) {
-                 items(8) {
-                     ShimmerHost {
-                         GridItemPlaceHolder(fillMaxWidth = true)
-                     }
-                 }
              }
          }
      }

@@ -59,6 +59,7 @@ import com.mochyy.mochymusic.ui.screens.search.SearchHorizontalPadding
 import com.mochyy.mochymusic.ui.screens.search.rememberCollapseProgress
 
 /** One tile in the grid. */
+@androidx.compose.runtime.Immutable
 data class LibraryGridEntry(
     val id: String,
     val title: String,
@@ -108,22 +109,26 @@ fun LibraryGridScreen(
         bottomInset = bottomInset,
         modifier = modifier,
     ) {
-        item(key = "rule") {
+        item(key = "rule", contentType = "rule") {
             LibraryRule()
             Spacer(modifier = Modifier.height(16.dp))
         }
 
         if (rows.isEmpty()) {
-            item(key = "empty") { LibraryEmptyState() }
+            item(key = "empty", contentType = "empty") { LibraryEmptyState() }
             return@LibraryScaffold
         }
 
-        item(key = "playbar") {
+        item(key = "playbar", contentType = "playbar") {
             LibraryPlayBar(onPlay = onPlay, onMore = onShuffle)
             Spacer(modifier = Modifier.height(20.dp))
         }
 
-        items(rows.size, key = { rows[it].first().id }) { index ->
+        items(
+            count = rows.size,
+            key = { rows[it].first().id },
+            contentType = { "grid_row" },
+        ) { index ->
             val row = rows[index]
             androidx.compose.foundation.layout.Row(
                 modifier = Modifier
@@ -171,7 +176,7 @@ private fun LibraryGridTile(entry: LibraryGridEntry, onClick: () -> Unit, modifi
         ) {
             if (entry.thumbnailUrl != null) {
                 AsyncImage(
-                    model = entry.thumbnailUrl.resize(544, 544),
+                    model = entry.thumbnailUrl.resize(384, 384),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

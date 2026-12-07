@@ -82,12 +82,25 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         PreferencesCache.start(this, applicationScope)
-        applicationScope.launch(Dispatchers.IO) {
-            runCatching { com.mochyy.mochymusic.ai.AiRepository.ensureSignedIn() }
-        }
         com.mochyy.mochymusic.utils.NotRecommended.init(this)
 
+        applicationScope.launch {
+            initializeSettings()
+            observeSettingsChanges()
+        }
+
+        // PoToken WebView pre-warming is intentionally skipped: YouTube audio extraction is
+        // disabled in ASL Beats, avoiding a ~70MB Chromium WebView cold start on the main thread.
+
+        // Defer non-critical startup work until after the first frame / launch intro completes
+        // so cold start keeps CPU, disk I/O, SQLite locks, and network free for Home.
         applicationScope.launch(Dispatchers.IO) {
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
+            runCatching { com.mochyy.mochymusic.ai.AiRepository.ensureSignedIn() }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             try {
                 musicDatabase.query { purgeTimestampArtists() }
             } catch (e: Exception) {
@@ -99,6 +112,7 @@ class App : Application(), SingletonImageLoader.Factory {
             // lyrics saved by older versions are cleared once, the first time 7.1.0 runs, so every
             // song fetches them fresh. only the lyrics table is touched (songs, playlists, the
             // library and the profile stay), and lyrics someone typed in or edited by hand are kept.
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             try {
                 if ((dataStore.data.first()[LyricsCacheWipeKey] ?: 0) < LyricsCacheWipeGeneration) {
                     musicDatabase.clearFetchedLyrics(
@@ -113,14 +127,6 @@ class App : Application(), SingletonImageLoader.Factory {
                 reportException(e)
             }
         }
-
-        applicationScope.launch {
-            initializeSettings()
-            observeSettingsChanges()
-        }
-
-        // PoToken WebView pre-warming is intentionally skipped: YouTube audio extraction is
-        // disabled in ASL Beats, avoiding a ~70MB Chromium WebView cold start on the main thread.
 
         applicationScope.launch(Dispatchers.IO) {
             // a paired tv can reach this phone again as soon as mochy is up, after the intro has had the main thread
@@ -139,7 +145,8 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         applicationScope.launch(Dispatchers.IO) {
-            // Initialize Google Mobile Ads SDK off the main thread so startup stays responsive.
+            // Initialize Google Mobile Ads SDK after the first frame so cold start stays snappy.
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             runCatching {
                 com.google.android.gms.ads.MobileAds.initialize(this@App) {}
             }.onFailure { Timber.w(it, "Google Mobile Ads initialization skipped") }
@@ -306,9 +313,10 @@ class App : Application(), SingletonImageLoader.Factory {
             components {
                 add(SvgDecoder.Factory())
             }
-            // covers ease in as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
-            crossfade(300)
+            // covers ease in quickly as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
+            crossfade(180)
             allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            memoryCachePolicy(CachePolicy.ENABLED)
 
             memoryCache {
                 MemoryCache.Builder()
@@ -318,6 +326,7 @@ class App : Application(), SingletonImageLoader.Factory {
             if (cacheSize == 0) {
                 diskCachePolicy(CachePolicy.DISABLED)
             } else {
+                diskCachePolicy(CachePolicy.ENABLED)
                 diskCache(
                     DiskCache.Builder()
                         .directory(cacheDir.resolve("coil"))

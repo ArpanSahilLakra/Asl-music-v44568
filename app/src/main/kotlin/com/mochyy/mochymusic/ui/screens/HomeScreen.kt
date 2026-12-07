@@ -96,6 +96,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -241,18 +243,32 @@ private fun <T> HomeCardRow(
     key: (T) -> Any,
     content: @Composable (T) -> Unit,
 ) {
+    val isLowEnd = remember {
+        val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
+        hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
+            hw.isLowMemory ||
+            hw.isBatterySaverActive
+    }
     LazyRow(
         state = rememberCardRowState(),
         contentPadding = PaddingValues(horizontal = HomeContentInset),
         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing),
     ) {
-        itemsIndexed(items = items, key = { _, item -> key(item) }) { index, item ->
+        itemsIndexed(
+            items = items,
+            key = { _, item -> key(item) },
+            contentType = { _, _ -> "home_card" },
+        ) { index, item ->
             Box(
-                modifier = Modifier.revealOnAppear(
-                    key = "$rowKey/${key(item)}",
-                    seenState = revealSeen,
-                    delayMillis = min(index, 4) * 60,
-                )
+                modifier = if (isLowEnd) {
+                    Modifier
+                } else {
+                    Modifier.revealOnAppear(
+                        key = "$rowKey/${key(item)}",
+                        seenState = revealSeen,
+                        delayMillis = min(index, 4) * 45,
+                    )
+                }
             ) {
                 content(item)
             }
@@ -286,7 +302,11 @@ private fun <T> HomeTrackGrid(
             .fillMaxWidth()
             .height(homeRowHeight() * rows + rowSpacing * (rows - 1)),
     ) {
-        itemsIndexed(items = items, key = key) { index, item ->
+        itemsIndexed(
+            items = items,
+            key = key,
+            contentType = { _, _ -> "home_track" },
+        ) { index, item ->
             Box(modifier = Modifier.width(columnWidth)) {
                 content(index, item)
             }
@@ -508,6 +528,14 @@ private fun HomeShell() {
                 }
                 Spacer(Modifier.height(34.dp))
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                com.mochyy.mochymusic.ui.component.PacmanLoader(size = 22.dp)
+            }
             BonesHost(modifier = Modifier.launchRise(order = 2)) {
                 repeat(2) {
                     HomeSectionBones()
@@ -593,16 +621,16 @@ fun HomeScreen(
     // read only where they're used - inside each card, track row and the hero - never out here: a
     // play/pause or a new song used to recompose the whole of Home, every row and card on screen,
     // which landed as a hitch whenever the track changed mid-scroll
-    val isPlayingState = playerConnection.isEffectivelyPlaying.collectAsState()
-    val mediaMetadataState = playerConnection.mediaMetadata.collectAsState()
+    val isPlayingState = playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+    val mediaMetadataState = playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     // handed to the cards as a lambda so only the active cover's indicator reads it
     val isPlayingNow: () -> Boolean = remember(isPlayingState) { { isPlayingState.value } }
 
-    val forgottenFavorites by viewModel.forgottenFavorites.collectAsState()
-    val keepListening by viewModel.keepListening.collectAsState()
-    val accountPlaylists by viewModel.accountPlaylists.collectAsState()
-    val localPlaylists by viewModel.localPlaylists.collectAsState()
-    val libraryArtists by viewModel.libraryArtists.collectAsState()
+    val forgottenFavorites by viewModel.forgottenFavorites.collectAsStateWithLifecycle()
+    val keepListening by viewModel.keepListening.collectAsStateWithLifecycle()
+    val accountPlaylists by viewModel.accountPlaylists.collectAsStateWithLifecycle()
+    val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
+    val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     // playlists the user made (or imported), put forward in the hero; Play loads and queues them
     val heroScope = rememberCoroutineScope()
     val playlistPicks = remember(localPlaylists) {
@@ -630,7 +658,7 @@ fun HomeScreen(
     }
     // a new install's hero: what was just imported, or else a song from each artist picked in
     // onboarding (the artists themselves if their songs couldn't be fetched)
-    val starterSongs by viewModel.starterSongs.collectAsState()
+    val starterSongs by viewModel.starterSongs.collectAsStateWithLifecycle()
     val starterItems = remember(localPlaylists, libraryArtists, starterSongs) {
         val imported = localPlaylists.orEmpty()
             .filter { it.songCount > 0 && it.id != "liked" }
@@ -664,26 +692,26 @@ fun HomeScreen(
             }
         }
     }
-    val homePage by viewModel.homePage.collectAsState()
-    val dailyDiscover by viewModel.dailyDiscover.collectAsState()
-    val similarRecommendations by viewModel.similarRecommendations.collectAsState()
-    val communityPlaylists by viewModel.communityPlaylists.collectAsState()
-    val recentlyPlayed by viewModel.recentlyPlayed.collectAsState()
-    val mostPlayedSongsForHome by viewModel.mostPlayedSongsForHome.collectAsState()
-    val recentHistorySongs by viewModel.recentHistorySongs.collectAsState()
-    val artistListItems by viewModel.artistListItems.collectAsState()
-    val allTimeHits by viewModel.allTimeHits.collectAsState()
-    val liveRow by viewModel.liveRow.collectAsState()
-    val musicVideoRow by viewModel.musicVideoRow.collectAsState()
-    val feedVideoKinds by viewModel.feedVideoKinds.collectAsState()
-    val feedVideoRows by viewModel.feedVideoRows.collectAsState()
-    val homeCategories by viewModel.homeCategories.collectAsState()
+    val homePage by viewModel.homePage.collectAsStateWithLifecycle()
+    val dailyDiscover by viewModel.dailyDiscover.collectAsStateWithLifecycle()
+    val similarRecommendations by viewModel.similarRecommendations.collectAsStateWithLifecycle()
+    val communityPlaylists by viewModel.communityPlaylists.collectAsStateWithLifecycle()
+    val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
+    val mostPlayedSongsForHome by viewModel.mostPlayedSongsForHome.collectAsStateWithLifecycle()
+    val recentHistorySongs by viewModel.recentHistorySongs.collectAsStateWithLifecycle()
+    val artistListItems by viewModel.artistListItems.collectAsStateWithLifecycle()
+    val allTimeHits by viewModel.allTimeHits.collectAsStateWithLifecycle()
+    val liveRow by viewModel.liveRow.collectAsStateWithLifecycle()
+    val musicVideoRow by viewModel.musicVideoRow.collectAsStateWithLifecycle()
+    val feedVideoKinds by viewModel.feedVideoKinds.collectAsStateWithLifecycle()
+    val feedVideoRows by viewModel.feedVideoRows.collectAsStateWithLifecycle()
+    val homeCategories by viewModel.homeCategories.collectAsStateWithLifecycle()
 
-    val speedDialItems by viewModel.speedDialItems.collectAsState()
-    val lastPlayedSong by viewModel.lastPlayedSong.collectAsState()
+    val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
+    val lastPlayedSong by viewModel.lastPlayedSong.collectAsStateWithLifecycle()
 
-    val isLoading: Boolean by viewModel.isLoading.collectAsState()
-    val isLoadingMore by viewModel.isLoadingMore.collectAsState()
+    val isLoading: Boolean by viewModel.isLoading.collectAsStateWithLifecycle()
+    val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
     // keepListening stays null until the first local load lands, which also covers the moment
     // before load() has flipped isLoading on
     // right after a launch Home shows its bones through the intro and reveals its content after
@@ -733,8 +761,8 @@ fun HomeScreen(
             .take(6)
     }
 
-    val accountName by viewModel.accountName.collectAsState()
-    val accountImageUrl by viewModel.accountImageUrl.collectAsState()
+    val accountName by viewModel.accountName.collectAsStateWithLifecycle()
+    val accountImageUrl by viewModel.accountImageUrl.collectAsStateWithLifecycle()
     val profilePicUri by rememberPreference(ProfilePicUriKey, "")
 
     val localProfileImageUrl = profilePicUri
@@ -1633,12 +1661,20 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing)
                                     ) {
                                         localPlaylists?.let { items ->
-                                            items(items = items, key = { it.id }) { item ->
+                                            items(
+                                                items = items,
+                                                key = { "local_pl_${it.id}" },
+                                                contentType = { "local_playlist" },
+                                            ) { item ->
                                                 localItemCard(item)
                                             }
                                         }
                                         accountPlaylists?.let { items ->
-                                            items(items = items, key = { it.id }) { item ->
+                                            items(
+                                                items = items,
+                                                key = { "yt_pl_${it.id}" },
+                                                contentType = { "yt_playlist" },
+                                            ) { item ->
                                                 ytItemCard(item)
                                             }
                                         }
@@ -1681,11 +1717,13 @@ fun HomeScreen(
                                                     RoundedCornerShape(ThumbnailCornerRadius)
                                                 }
                                                 AsyncImage(
-                                                    model = thumbnailUrl,
+                                                    model = thumbnailUrl.resize(90, 90),
                                                     contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .size(30.dp)
                                                         .clip(shape)
+                                                        .background(com.mochyy.mochymusic.ui.component.BoneColor)
                                                 )
                                             }
                                         },
@@ -1739,18 +1777,55 @@ fun HomeScreen(
                 // these bones up forever when the next page couldn't load
                 if (launchHold || (isFirstLoad && speedDialItems.isEmpty() && keepListening.isNullOrEmpty()) || isLoadingMore) {
                     item(key = "loading_bones", contentType = "bones") {
-                        BonesHost(
+                        Column(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .animateItem(
                                     fadeInSpec = tween(220),
                                     placementSpec = null,
                                     fadeOutSpec = tween(220),
                                 )
-                                .launchRise(order = 2)
+                                .launchRise(order = 2),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            repeat(2) {
-                                HomeSectionBones()
-                                Spacer(modifier = Modifier.height(34.dp))
+                            com.mochyy.mochymusic.ui.component.PacmanLoader(
+                                size = 22.dp,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                            BonesHost {
+                                repeat(2) {
+                                    HomeSectionBones()
+                                    Spacer(modifier = Modifier.height(34.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (
+                    speedDialItems.isEmpty() &&
+                    keepListening.isNullOrEmpty() &&
+                    homePage?.sections.isNullOrEmpty() &&
+                    homeCategories.isNullOrEmpty() &&
+                    localPlaylists.isNullOrEmpty() &&
+                    accountPlaylists.isNullOrEmpty()
+                ) {
+                    item(key = "home_empty_retry", contentType = "empty_retry") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = HomeContentInset, vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_network_error),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White.copy(alpha = 0.9f),
+                            )
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = { viewModel.refresh() },
+                                modifier = Modifier.testTag("home_retry_button"),
+                            ) {
+                                Text(text = stringResource(R.string.retry))
                             }
                         }
                     }

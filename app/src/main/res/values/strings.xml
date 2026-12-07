@@ -501,4 +501,33 @@
     <string name="remote_update_fallback_no_permission">Install permission needed. Opening in browser…</string>
     <string name="remote_update_fallback_download_failed">In-app download failed. Opening in browser…</string>
     <string name="remote_update_open_link_failed">Could not open link</string>
+
+    <!-- Search & Playback Optimization -->
+    <string name="loading_animation_desc">Loading</string>
+    <string name="searching_label">Searching…</string>
+    <string name="player_buffering_label">Buffering</string>
+    <string name="search_predicted_for_you">Predicted for you</string>
+    <string name="search_no_results">No results found</string>
+    <string name="search_no_results_hint">Try a different song, artist, or album name</string>
+    <string name="search_network_error">Couldn\'t load search results</string>
+    <string name="search_retry">Retry</string>
+    <string name="search_type_more_hint">Type at least 2 characters to search</string>
+    <string name="playback_error_skipping_next">Couldn\'t play track, skipping to next</string>
+    <string name="playback_stalled_skipping_next">Playback stalled, skipping to next</string>
+
+    <!-- Smart Search Prediction, Smart Autoplay & PacmanLoader -->
+    <string name="search_recent_searches">Recent searches</string>
+    <string name="search_based_on_listening">Based on what you listen to</string>
+    <string name="search_clear_history">Clear search history</string>
+    <string name="search_history_item_desc">Search history</string>
+    <string name="search_suggested_item_desc">Suggested</string>
+    <string name="search_history_removed">Removed from search history</string>
+    <string name="search_history_cleared">Search history cleared</string>
+    <string name="settings_smart_suggestions">Smart suggestions</string>
+    <string name="settings_smart_suggestions_desc">Uses only your on-device history</string>
+    <string name="settings_smart_autoplay">Smart autoplay</string>
+    <string name="settings_smart_autoplay_desc">Automatically queue related songs ranked by your listening history</string>
+    <string name="settings_ai_smart_picks">AI smart picks</string>
+    <string name="settings_ai_smart_picks_desc">Uses your configured AI key with song titles and artists only for autoplay and vague searches</string>
+    <string name="pacman_loading_desc">Loading</string>
 </resources>

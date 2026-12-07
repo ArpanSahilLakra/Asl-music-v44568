@@ -216,6 +216,47 @@ fun AiApiKeysSettingsScreen(
                 }
             }
 
+            // Optional BYOK AI Smart Picks toggle (uses user's configured key with song titles/artists only)
+            val (aiSmartPicksEnabled, onAiSmartPicksEnabledChange) = com.mochyy.mochymusic.utils.rememberPreference(
+                com.mochyy.mochymusic.constants.AiSmartPicksEnabledKey,
+                defaultValue = false,
+            )
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(R.string.settings_ai_smart_picks),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(R.string.settings_ai_smart_picks_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = aiSmartPicksEnabled && savedConfig.hasKey,
+                        onCheckedChange = { onAiSmartPicksEnabledChange(it) },
+                        enabled = savedConfig.hasKey,
+                        modifier = Modifier.testTag("ai_smart_picks_switch"),
+                    )
+                }
+            }
+
             // Provider Selector Dropdown
             ExposedDropdownMenuBox(
                 expanded = providerDropdownExpanded,

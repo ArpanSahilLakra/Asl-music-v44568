@@ -34,7 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -121,7 +121,7 @@ fun SearchScreen(
     var active by rememberSaveable { mutableStateOf(false) }
 
     val suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel()
-    val suggestionState by suggestionViewModel.viewState.collectAsState()
+    val suggestionState by suggestionViewModel.viewState.collectAsStateWithLifecycle()
 
     LaunchedEffect(active, query.text) {
         if (active) suggestionViewModel.query.value = query.text
@@ -194,7 +194,7 @@ fun SearchScreen(
         as? androidx.navigation.NavBackStackEntry
     val focusAsked = remember(backStackEntry) {
         backStackEntry?.savedStateHandle?.getStateFlow(SearchFocusKey, false)
-    }?.collectAsState()
+    }?.collectAsStateWithLifecycle()
     LaunchedEffect(focusAsked?.value) {
         if (focusAsked?.value != true) return@LaunchedEffect
         backStackEntry?.savedStateHandle?.set(SearchFocusKey, false)
@@ -252,10 +252,12 @@ fun SearchScreen(
                             query = TextFieldValue(text, TextRange(text.length))
                         },
                         onSubmit = commit,
+                        onRetry = { suggestionViewModel.retry() },
                         onDeleteHistory = { entry ->
-                            coroutineScope.launch(Dispatchers.IO) {
-                                database.query { delete(entry) }
-                            }
+                            suggestionViewModel.deleteHistoryItem(entry)
+                        },
+                        onClearHistory = {
+                            suggestionViewModel.clearSearchHistory()
                         },
                         navController = navController,
                     )
@@ -333,7 +335,7 @@ private fun SearchBrowseContent(
     navController: NavController,
     viewModel: MoodAndGenresViewModel = hiltViewModel(),
 ) {
-    val sections by viewModel.moodAndGenres.collectAsState()
+    val sections by viewModel.moodAndGenres.collectAsStateWithLifecycle()
     val bottomInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateBottomPadding()
@@ -358,7 +360,7 @@ private fun SearchBrowseContent(
             }
         } else {
             list.forEachIndexed { sectionIndex, section ->
-                item(key = "header_${sectionIndex}_${section.title}") {
+                item(key = "header_${sectionIndex}_${section.title}", contentType = "sectionHeader") {
                     SearchSectionHeader(
                         title = section.title,
                         ruleAbove = false,
@@ -399,7 +401,7 @@ private fun SearchBrowseContent(
                         if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-                item(key = "gap_${sectionIndex}") { Spacer(modifier = Modifier.height(22.dp)) }
+                item(key = "gap_${sectionIndex}", contentType = "spacer") { Spacer(modifier = Modifier.height(22.dp)) }
             }
         }
     }
@@ -412,14 +414,23 @@ private fun SearchActiveContent(
     state: com.mochyy.mochymusic.viewmodels.SearchSuggestionViewState,
     onFill: (String) -> Unit,
     onSubmit: (String) -> Unit,
+    onRetry: () -> Unit,
     onDeleteHistory: (SearchHistory) -> Unit,
+    onClearHistory: () -> Unit,
     navController: NavController,
 ) {
     val playerConnection = LocalPlayerConnection.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
     val bottomInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateBottomPadding()
+
+    val removedToast = stringResource(R.string.search_history_removed)
+    val clearedToast = stringResource(R.string.search_history_cleared)
+    val historyDesc = stringResource(R.string.search_history_item_desc)
+    val suggestedDesc = stringResource(R.string.search_suggested_item_desc)
 
     LazyColumn(
         state = listState,
@@ -429,10 +440,27 @@ private fun SearchActiveContent(
             bottom = bottomInset + 24.dp,
         ),
     ) {
-        if (query.isEmpty()) {
+        if (query.isBlank()) {
             if (state.history.isNotEmpty()) {
                 item(key = "history_header") {
-                    SearchSectionHeader(title = stringResource(R.string.search_history))
+                    SearchSectionHeader(
+                        title = stringResource(R.string.search_recent_searches),
+                        ruleAbove = false,
+                        action = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    onClearHistory()
+                                    android.widget.Toast.makeText(context, clearedToast, android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.search_clear_history),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        },
+                    )
                 }
                 items(
                     items = state.history,
@@ -442,7 +470,13 @@ private fun SearchActiveContent(
                     SearchSimpleRow(
                         text = entry.query,
                         leadingIcon = R.drawable.history,
+                        leadingIconContentDescription = historyDesc,
                         onClick = { onSubmit(entry.query) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            onDeleteHistory(entry)
+                            android.widget.Toast.makeText(context, removedToast, android.widget.Toast.LENGTH_SHORT).show()
+                        },
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RowGlyph(R.drawable.close) { onDeleteHistory(entry) }
@@ -453,21 +487,70 @@ private fun SearchActiveContent(
                     )
                 }
             }
-        } else {
-            if (state.suggestions.isNotEmpty()) {
-                item(key = "suggestion_header") {
-                    SearchSectionHeader(title = stringResource(R.string.suggestions))
+
+            if (state.basedOnListening.isNotEmpty()) {
+                item(key = "based_on_listening_header") {
+                    if (state.history.isNotEmpty()) Spacer(modifier = Modifier.height(10.dp))
+                    SearchSectionHeader(
+                        title = stringResource(R.string.search_based_on_listening),
+                        ruleAbove = state.history.isNotEmpty(),
+                    )
                 }
                 items(
-                    items = state.suggestions,
-                    key = { "suggestion_$it" },
-                    contentType = { "suggestion" },
+                    items = state.basedOnListening,
+                    key = { "taste_empty_$it" },
+                    contentType = { "taste" },
                 ) { suggestion ->
                     SearchSimpleRow(
                         text = suggestion,
+                        leadingIcon = R.drawable.trending_up,
+                        leadingIconContentDescription = suggestedDesc,
                         pill = true,
                         onClick = { onSubmit(suggestion) },
                         trailing = { RowGlyph(R.drawable.arrow_top_left) { onFill(suggestion) } },
+                    )
+                }
+            }
+        } else {
+            // Single merged, de-duplicated ranked suggestion list (max 8), marking history vs suggested
+            if (state.rankedSuggestions.isNotEmpty()) {
+                item(key = "ranked_suggestions_header") {
+                    SearchSectionHeader(
+                        title = stringResource(R.string.suggestions),
+                        ruleAbove = false,
+                    )
+                }
+                items(
+                    items = state.rankedSuggestions,
+                    key = { "ranked_${it.kind.name}_${it.query}" },
+                    contentType = { "rankedSuggestion" },
+                ) { item ->
+                    val isHistory = item.kind == com.mochyy.mochymusic.viewmodels.RankedSuggestionKind.HISTORY
+                    val historyEntry = item.historyEntry
+                    SearchSimpleRow(
+                        text = item.query,
+                        leadingIcon = if (isHistory) R.drawable.history else R.drawable.search_outline,
+                        leadingIconContentDescription = if (isHistory) historyDesc else suggestedDesc,
+                        pill = !isHistory,
+                        onClick = { onSubmit(item.query) },
+                        onLongClick = if (isHistory && historyEntry != null) {
+                            {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                onDeleteHistory(historyEntry)
+                                android.widget.Toast.makeText(context, removedToast, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            null
+                        },
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isHistory && historyEntry != null) {
+                                    RowGlyph(R.drawable.close) { onDeleteHistory(historyEntry) }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                RowGlyph(R.drawable.arrow_top_left) { onFill(item.query) }
+                            }
+                        },
                     )
                 }
             }
@@ -499,22 +582,28 @@ private fun SearchActiveContent(
                 }
             }
 
-            if (state.suggestions.isEmpty() && state.items.isEmpty()) {
+            if (state.isLoading) {
                 item(key = "suggest_loading") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(180.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // offline there's nothing on its way: the library just has no match
-                        if (offlineMode) {
-                            Text(
-                                text = stringResource(R.string.search_offline_no_matches),
-                                color = SearchColors.Secondary,
-                                fontSize = 13.sp,
-                            )
-                        } else {
-                            SearchLoadingDots()
-                        }
+                    SearchShimmerLoading(itemCount = 4, showPacManHeader = true)
+                }
+            } else if (state.error != null && state.rankedSuggestions.isEmpty() && state.items.isEmpty()) {
+                item(key = "suggest_error") {
+                    SearchErrorState(
+                        message = state.error,
+                        onRetry = onRetry,
+                    )
+                }
+            } else if (state.rankedSuggestions.isEmpty() && state.items.isEmpty()) {
+                item(key = "suggest_empty") {
+                    if (offlineMode) {
+                        SearchEmptyState(title = stringResource(R.string.search_offline_no_matches))
+                    } else if (state.isQueryTooShort) {
+                        SearchEmptyState(title = stringResource(R.string.search_type_more_hint))
+                    } else {
+                        SearchEmptyState(
+                            title = stringResource(R.string.search_no_results),
+                            subtitle = stringResource(R.string.search_no_results_hint),
+                        )
                     }
                 }
             }

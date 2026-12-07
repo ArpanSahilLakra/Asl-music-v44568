@@ -32,7 +32,14 @@ class AudioSourceResolver @Inject constructor(
     private val licensedAudioProvider: LicensedAudioProvider,
     private val authorizedAudioRepository: AuthorizedAudioRepository? = null,
 ) : AudioSourceResolverContract {
-    private val resolvedCache = ConcurrentHashMap<String, AudioSourceResult.AuthorizedStream>()
+    private data class CachedStream(
+        val stream: AudioSourceResult.AuthorizedStream,
+        val expiresAtMs: Long,
+    ) {
+        fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
+    }
+
+    private val resolvedCache = ConcurrentHashMap<String, CachedStream>()
     private val failedStreamUris = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val _unavailableNotice = MutableStateFlow<UnavailablePlaybackNotice?>(null)
@@ -46,8 +53,23 @@ class AudioSourceResolver @Inject constructor(
         _unavailableNotice.value = null
     }
 
-    override fun getCachedAuthorizedStream(songId: String): AudioSourceResult.AuthorizedStream? =
-        resolvedCache[songId]
+    override fun getCachedAuthorizedStream(songId: String): AudioSourceResult.AuthorizedStream? {
+        val entry = resolvedCache[songId] ?: return null
+        if (entry.isExpired()) {
+            resolvedCache.remove(songId, entry)
+            return null
+        }
+        return entry.stream
+    }
+
+    private fun cacheStream(songId: String, stream: AudioSourceResult.AuthorizedStream) {
+        val expiresAtMs = if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) {
+            Long.MAX_VALUE
+        } else {
+            System.currentTimeMillis() + REMOTE_STREAM_URL_TTL_MS
+        }
+        resolvedCache[songId] = CachedStream(stream = stream, expiresAtMs = expiresAtMs)
+    }
 
     /**
      * Evicts a cached authorized stream for [songId] (for example after an HTTP/IO playback error)
@@ -55,11 +77,15 @@ class AudioSourceResolver @Inject constructor(
      * stream variant/provider rather than retrying the exact same failing URL.
      */
     fun invalidateStream(songId: String, failedUri: String? = null) {
-        val removed = resolvedCache.remove(songId)
+        val removed = resolvedCache.remove(songId)?.stream
         val uriToExclude = failedUri?.takeIf { it.isNotBlank() } ?: removed?.uri?.takeIf { it.isNotBlank() }
         if (uriToExclude != null) {
             failedStreamUris.getOrPut(songId) { ConcurrentHashMap.newKeySet() }.add(uriToExclude)
         }
+    }
+
+    companion object {
+        private const val REMOTE_STREAM_URL_TTL_MS = 45L * 60L * 1000L
     }
 
     override suspend fun resolveToMedia3Item(
@@ -129,7 +155,7 @@ class AudioSourceResolver @Inject constructor(
         emitUnavailableUiNotice: Boolean,
     ): AudioSourceResult {
         val excludedUris = failedStreamUris[metadata.id]?.toSet().orEmpty()
-        resolvedCache[metadata.id]?.takeIf { it.uri !in excludedUris }?.let { cached ->
+        getCachedAuthorizedStream(metadata.id)?.takeIf { it.uri !in excludedUris }?.let { cached ->
             _activeAuthorizedSource.value = cached
             _unavailableNotice.value = null
             return cached
@@ -146,7 +172,7 @@ class AudioSourceResolver @Inject constructor(
                 matchedTrackId = metadata.id,
                 artworkUrl = localStream.artworkUrl ?: metadata.thumbnailUrl,
             )
-            resolvedCache[metadata.id] = enriched
+            cacheStream(metadata.id, enriched)
             runCatching {
                 authorizedAudioRepository?.saveAuthorizedStream(
                     songId = metadata.id,
@@ -183,7 +209,7 @@ class AudioSourceResolver @Inject constructor(
                 }
             }
             if (verifiedStream != null) {
-                resolvedCache[metadata.id] = verifiedStream
+                cacheStream(metadata.id, verifiedStream)
                 _activeAuthorizedSource.value = verifiedStream
                 _unavailableNotice.value = null
                 return verifiedStream
@@ -198,7 +224,7 @@ class AudioSourceResolver @Inject constructor(
                 matchedTrackId = metadata.id,
                 artworkUrl = licensedStream.artworkUrl ?: metadata.thumbnailUrl,
             )
-            resolvedCache[metadata.id] = enriched
+            cacheStream(metadata.id, enriched)
             runCatching {
                 authorizedAudioRepository?.saveAuthorizedStream(
                     songId = metadata.id,

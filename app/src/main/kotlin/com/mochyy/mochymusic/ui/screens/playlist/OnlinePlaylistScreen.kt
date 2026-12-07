@@ -29,11 +29,17 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +55,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastForEachReversed
@@ -118,16 +126,17 @@ fun OnlinePlaylistScreen(
     val playerConnection = LocalPlayerConnection.current ?: return
     val coroutineScope = rememberCoroutineScope()
 
-    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsState()
+    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val queueTitle by playerConnection.queueTitle.collectAsStateWithLifecycle()
 
-    val playlist by viewModel.playlist.collectAsState()
-    val songs by viewModel.playlistSongs.collectAsState()
-    val dbPlaylist by viewModel.dbPlaylist.collectAsState()
-    val relatedItems by viewModel.relatedItems.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val isLoadingMore by viewModel.isLoadingMore.collectAsState()
+    val playlist by viewModel.playlist.collectAsStateWithLifecycle()
+    val songs by viewModel.playlistSongs.collectAsStateWithLifecycle()
+    val dbPlaylist by viewModel.dbPlaylist.collectAsStateWithLifecycle()
+    val relatedItems by viewModel.relatedItems.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
 
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -141,21 +150,24 @@ fun OnlinePlaylistScreen(
 
     LaunchedEffect(songs) {
         if (songs.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.id]?.state == Download.STATE_COMPLETED }) {
+        val songIds = songs.map { it.id }
+        downloadUtil.downloads
+            .map { downloads ->
+                if (songIds.all { downloads[it]?.state == Download.STATE_COMPLETED }) {
                     Download.STATE_COMPLETED
-                } else if (songs.all {
-                        downloads[it.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.id]?.state == Download.STATE_COMPLETED
+                } else if (songIds.all {
+                        val s = downloads[it]?.state
+                        s == Download.STATE_QUEUED || s == Download.STATE_DOWNLOADING || s == Download.STATE_COMPLETED
                     }
                 ) {
                     Download.STATE_DOWNLOADING
                 } else {
                     Download.STATE_STOPPED
                 }
-        }
+            }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+            .collect { downloadState = it }
     }
 
     val filteredSongs = remember(songs, query) {
@@ -276,11 +288,34 @@ fun OnlinePlaylistScreen(
         val currentPlaylist = playlist
         if (currentPlaylist == null || songs.isEmpty()) {
             if (isLoading) {
-                item(key = "loading_header") {
+                item(key = "loading_header", contentType = "loading") {
                     Spacer(Modifier.height(com.mochyy.mochymusic.ui.component.detail.playlistCoverHeight() * 0.975f))
                 }
-                item(key = "loading_tracks") {
+                item(key = "loading_tracks", contentType = "loading") {
                     PlaylistTrackBones()
+                }
+            } else {
+                item(key = "playlist_empty_or_error", contentType = "empty_error") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp, vertical = 96.dp),
+                    ) {
+                        Text(
+                            text = error ?: stringResource(R.string.playlist_is_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.72f),
+                            textAlign = TextAlign.Center,
+                        )
+                        FilledTonalButton(
+                            onClick = { viewModel.retry() },
+                            modifier = Modifier.testTag("online_playlist_retry_button"),
+                        ) {
+                            Text(text = stringResource(R.string.retry))
+                        }
+                    }
                 }
             }
             return@PlaylistDetailScaffold
@@ -434,7 +469,11 @@ fun OnlinePlaylistScreen(
                         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(relatedItems.distinctBy { it.id }, key = { it.id }) { item ->
+                        items(
+                            items = relatedItems.distinctBy { it.id },
+                            key = { it.id },
+                            contentType = { "related_item" },
+                        ) { item ->
                             HomeCoverCard(
                                 title = item.title,
                                 subtitle = when (item) {

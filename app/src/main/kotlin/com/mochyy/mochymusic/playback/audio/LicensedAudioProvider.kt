@@ -68,7 +68,19 @@ internal data class ItunesTrackDto(
  * 4. Audius Trending Creative Commons Catalog Fallback
  */
 @Singleton
-class LicensedAudioProvider @Inject constructor() : LicensedAudioProviderContract {
+class LicensedAudioProvider @Inject constructor(
+    private val sharedHttpClient: OkHttpClient,
+) : LicensedAudioProviderContract {
+    /** Secondary constructor preserved for standalone unit tests without Hilt. */
+    constructor() : this(
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build(),
+    )
+
     override val providerId: String = "audius_licensed_cc"
     override val providerName: String = "Authorized Catalog"
 
@@ -96,16 +108,16 @@ class LicensedAudioProvider @Inject constructor() : LicensedAudioProviderContrac
     }
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        sharedHttpClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
     private val probeClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        sharedHttpClient.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)

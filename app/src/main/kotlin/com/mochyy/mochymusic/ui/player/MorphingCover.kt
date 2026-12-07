@@ -1174,6 +1174,7 @@ fun MorphingCover(
         MiniSongInfo(
             carousel = carousel,
             trackInfo = trackInfo,
+            playbackState = playbackState,
             progressProvider = progressProvider,
             horizontalOffsetProvider = horizontalOffsetProvider,
             endpointsPx = endpointsPx,
@@ -1342,6 +1343,7 @@ private fun MiniPlayerButton(
 private fun MiniSongInfo(
     carousel: SongCarousel?,
     trackInfo: TrackInfo,
+    playbackState: Int,
     progressProvider: () -> Float,
     horizontalOffsetProvider: () -> Float,
     endpointsPx: MorphEndpointsPx,
@@ -1350,6 +1352,20 @@ private fun MiniSongInfo(
     // measured at a new width (re-laying its text out) and drawn through its offscreen fade
     // layer on every frame of the rest of the open and close.
     val miniTextShown by remember { derivedStateOf { progressProvider() < 0.5f } }
+    // Show Pac-Man loader in mini player only if buffering lasts > ~400ms while visible;
+    // disappears immediately when playback starts or when the player expands.
+    val showMiniBuffering by produceState(
+        initialValue = false,
+        key1 = playbackState,
+        key2 = miniTextShown,
+    ) {
+        if (miniTextShown && playbackState == Player.STATE_BUFFERING) {
+            kotlinx.coroutines.delay(400L)
+            value = true
+        } else {
+            value = false
+        }
+    }
     if (miniTextShown) Box(
         modifier = Modifier
             .morphLayout(
@@ -1379,11 +1395,23 @@ private fun MiniSongInfo(
     ) {
         // the leaving and arriving songs' lines ride the row with the cover
         if (carousel == null) {
-            MiniSongLines(trackInfo.title, trackInfo.artist, trackInfo.album, Modifier)
+            MiniSongLines(
+                title = trackInfo.title,
+                artist = trackInfo.artist,
+                album = trackInfo.album,
+                isBuffering = showMiniBuffering,
+                modifier = Modifier,
+            )
         } else {
             for (slot in rememberTextSlots(carousel)) {
                 key(slot.uid) {
-                    MiniSongLines(slot.title, slot.artist, slot.album, Modifier.carouselText(carousel, slot))
+                    MiniSongLines(
+                        title = slot.title,
+                        artist = slot.artist,
+                        album = slot.album,
+                        isBuffering = showMiniBuffering,
+                        modifier = Modifier.carouselText(carousel, slot),
+                    )
                 }
             }
         }
@@ -1391,7 +1419,13 @@ private fun MiniSongInfo(
 }
 
 @Composable
-private fun MiniSongLines(title: String, artist: String, album: String, modifier: Modifier) {
+private fun MiniSongLines(
+    title: String,
+    artist: String,
+    album: String,
+    isBuffering: Boolean,
+    modifier: Modifier,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1406,17 +1440,25 @@ private fun MiniSongLines(title: String, artist: String, album: String, modifier
             maxLines = 1,
             softWrap = false,
         )
-        val subtitle = listOf(artist, album)
-            .filter { it.isNotBlank() }
-            .joinToString(" — ")
-        if (subtitle.isNotBlank()) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
+        if (isBuffering) {
+            com.mochyy.mochymusic.ui.component.PacmanLoader(
+                size = 14.dp,
+                dotCount = 3,
+                modifier = Modifier.padding(top = 2.dp),
             )
+        } else {
+            val subtitle = listOf(artist, album)
+                .filter { it.isNotBlank() }
+                .joinToString(" — ")
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

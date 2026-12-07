@@ -31,7 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,13 +101,13 @@ fun OnlineSearchScreen(
     val scope = rememberCoroutineScope()
 
     val haptic = LocalHapticFeedback.current
-    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
     val coroutineScope = rememberCoroutineScope()
-    val viewState by viewModel.viewState.collectAsState()
+    val viewState by viewModel.viewState.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val recentSearches by remember { RecentSearches.items(context) }.collectAsState()
+    val recentSearches by remember { RecentSearches.items(context) }.collectAsStateWithLifecycle()
 
     val lazyListState = rememberLazyListState()
 
@@ -120,14 +120,7 @@ fun OnlineSearchScreen(
     }
 
     LaunchedEffect(query) {
-        snapshotFlow { query }.collectLatest {
-            if (YouTubeUrlParser.isYouTubeUrl(it)) {
-                viewModel.query.value = it
-            } else {
-                kotlinx.coroutines.delay(300L)
-                viewModel.query.value = it
-            }
-        }
+        viewModel.query.value = query
     }
 
     LazyColumn(
@@ -157,78 +150,161 @@ fun OnlineSearchScreen(
             )
         }
 
-        if (viewState.history.isNotEmpty()) {
-            item(key = "history_header") {
-                Text(
-                    text = stringResource(R.string.search_history),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp).animateItem()
-                )
-            }
-        }
-
-        itemsIndexed(viewState.history, key = { _, it -> "history_${it.query}" }) { index, history ->
-            SuggestionItem(
-                query = history.query,
-                online = false,
-                shape = getGroupedShape(index, viewState.history.size),
-                onClick = {
-                    onSearch(history.query)
-                    onDismiss()
-                },
-                onDelete = {
-                    database.query {
-                        delete(history)
+        if (query.isEmpty()) {
+            if (viewState.history.isNotEmpty()) {
+                item(key = "history_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp)
+                            .animateItem(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.search_recent_searches),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = { viewModel.clearSearchHistory() },
+                        ) {
+                            Text(text = stringResource(R.string.search_clear_history))
+                        }
                     }
-                },
-                onFillTextField = {
-                    onQueryChange(TextFieldValue(history.query, TextRange(history.query.length)))
-                },
-                modifier = Modifier.animateItem(),
-                pureBlack = pureBlack
-            )
-        }
-
-        if (viewState.history.isNotEmpty() && viewState.suggestions.isNotEmpty()) {
-            item(key = "history_suggestion_spacer") {
-                Spacer(modifier = Modifier.height(16.dp).animateItem())
+                }
             }
-        }
 
-        if (viewState.suggestions.isNotEmpty()) {
-            item(key = "suggestions_header") {
-                Text(
-                    text = stringResource(R.string.suggestions),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp).animateItem()
+            itemsIndexed(
+                items = viewState.history,
+                key = { _, it -> "history_${it.query}" },
+                contentType = { _, _ -> "history" },
+            ) { index, history ->
+                SuggestionItem(
+                    query = history.query,
+                    online = false,
+                    shape = getGroupedShape(index, viewState.history.size),
+                    onClick = {
+                        onSearch(history.query)
+                        onDismiss()
+                    },
+                    onDelete = {
+                        viewModel.deleteHistoryItem(history)
+                    },
+                    onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.deleteHistoryItem(history)
+                    },
+                    onFillTextField = {
+                        onQueryChange(TextFieldValue(history.query, TextRange(history.query.length)))
+                    },
+                    modifier = Modifier.animateItem(),
+                    pureBlack = pureBlack,
                 )
             }
+
+            if (viewState.basedOnListening.isNotEmpty()) {
+                item(key = "based_on_listening_header") {
+                    Text(
+                        text = stringResource(R.string.search_based_on_listening),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp).animateItem(),
+                    )
+                }
+                itemsIndexed(
+                    items = viewState.basedOnListening,
+                    key = { _, it -> "taste_$it" },
+                    contentType = { _, _ -> "taste" },
+                ) { index, taste ->
+                    SuggestionItem(
+                        query = taste,
+                        online = true,
+                        shape = getGroupedShape(index, viewState.basedOnListening.size),
+                        onClick = {
+                            onSearch(taste)
+                            onDismiss()
+                        },
+                        onFillTextField = {
+                            onQueryChange(TextFieldValue(taste, TextRange(taste.length)))
+                        },
+                        modifier = Modifier.animateItem(),
+                        pureBlack = pureBlack,
+                    )
+                }
+            }
+        } else {
+            if (viewState.rankedSuggestions.isNotEmpty()) {
+                item(key = "suggestions_header") {
+                    Text(
+                        text = stringResource(R.string.suggestions),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp).animateItem(),
+                    )
+                }
+                itemsIndexed(
+                    viewState.rankedSuggestions,
+                    key = { _, it -> "ranked_${it.kind.name}_${it.query}" },
+                    contentType = { _, _ -> "rankedSuggestion" },
+                ) { index, ranked ->
+                    val isHistory = ranked.kind == com.mochyy.mochymusic.viewmodels.RankedSuggestionKind.HISTORY
+                    val historyEntry = ranked.historyEntry
+                    SuggestionItem(
+                        query = ranked.query,
+                        online = !isHistory,
+                        shape = getGroupedShape(index, viewState.rankedSuggestions.size),
+                        onClick = {
+                            onSearch(ranked.query)
+                            onDismiss()
+                        },
+                        onDelete = {
+                            if (historyEntry != null) viewModel.deleteHistoryItem(historyEntry)
+                        },
+                        onLongPress = if (isHistory && historyEntry != null) {
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.deleteHistoryItem(historyEntry)
+                            }
+                        } else {
+                            null
+                        },
+                        onFillTextField = {
+                            onQueryChange(TextFieldValue(ranked.query, TextRange(ranked.query.length)))
+                        },
+                        modifier = Modifier.animateItem(),
+                        pureBlack = pureBlack,
+                    )
+                }
+            }
         }
 
-        itemsIndexed(viewState.suggestions, key = { _, it -> "suggestion_$it" }) { index, query ->
-            SuggestionItem(
-                query = query,
-                online = true,
-                shape = getGroupedShape(index, viewState.suggestions.size),
-                onClick = {
-                    onSearch(query)
-                    onDismiss()
-                },
-                onFillTextField = {
-                    onQueryChange(TextFieldValue(query, TextRange(query.length)))
-                },
-                modifier = Modifier.animateItem(),
-                pureBlack = pureBlack
-            )
-        }
-
-        if (viewState.suggestions.isNotEmpty()) {
+        if (viewState.rankedSuggestions.isNotEmpty()) {
             item(key = "suggestions_bottom_spacer") {
                 Spacer(modifier = Modifier.height(16.dp).animateItem())
+            }
+        }
+
+        if (viewState.isLoading) {
+            item(key = "online_search_loading") {
+                SearchShimmerLoading(itemCount = 4, showPacManHeader = true)
+            }
+        } else if (viewState.error != null && viewState.rankedSuggestions.isEmpty() && viewState.items.isEmpty()) {
+            item(key = "online_search_error") {
+                SearchErrorState(
+                    message = viewState.error!!,
+                    onRetry = { viewModel.retry() },
+                )
+            }
+        } else if (query.isNotBlank() && viewState.rankedSuggestions.isEmpty() && viewState.items.isEmpty()) {
+            item(key = "online_search_empty") {
+                SearchEmptyState(
+                    title = stringResource(if (viewState.isQueryTooShort) R.string.search_type_more_hint else R.string.search_no_results),
+                    subtitle = if (viewState.isQueryTooShort) null else stringResource(R.string.search_no_results_hint),
+                )
             }
         }
 
@@ -247,7 +323,11 @@ fun OnlineSearchScreen(
             }
         }
 
-        itemsIndexed(viewState.items, key = { _, it -> "item_${it.id}" }) { index, item ->
+        itemsIndexed(
+            items = viewState.items,
+            key = { _, it -> "item_${it.id}" },
+            contentType = { _, _ -> "searchItem" },
+        ) { index, item ->
             YouTubeListItem(
                 item = item,
                 isActive = when (item) {
@@ -384,6 +464,7 @@ fun OnlineSearchScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SuggestionItem(
     modifier: Modifier = Modifier,
@@ -392,9 +473,15 @@ fun SuggestionItem(
     shape: Shape,
     onClick: () -> Unit,
     onDelete: () -> Unit = {},
+    onLongPress: (() -> Unit)? = null,
     onFillTextField: () -> Unit,
-    pureBlack: Boolean
+    pureBlack: Boolean,
 ) {
+    val clickMod = if (onLongPress != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -403,19 +490,16 @@ fun SuggestionItem(
             .height(SuggestionItemHeight)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
+            .then(clickMod)
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)),
     ) {
-        // Past searches keep their clock so they read apart from suggestions, which start flush.
-        if (online) {
-            Spacer(Modifier.width(16.dp))
-        } else {
-            Icon(
-                painterResource(R.drawable.history),
-                contentDescription = null,
-                modifier = Modifier.padding(horizontal = 16.dp).alpha(0.5f)
-            )
-        }
+        Icon(
+            painterResource(if (online) R.drawable.search_outline else R.drawable.history),
+            contentDescription = stringResource(
+                if (online) R.string.search_suggested_item_desc else R.string.search_history_item_desc,
+            ),
+            modifier = Modifier.padding(horizontal = 16.dp).alpha(0.55f),
+        )
 
         Text(
             text = query,

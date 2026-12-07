@@ -12,21 +12,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mochyy.mochymusic.LocalPlayerAwareWindowInsets
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.ui.component.GlassState
 import com.mochyy.mochymusic.ui.screens.search.rememberCollapseProgress
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A flattened row: either a section header or an item. */
 private sealed interface IndexedRow<out T> {
@@ -69,32 +72,65 @@ fun <T> LibraryEntityListScreen(
     val playerConnection = LocalPlayerConnection.current
     val idle = remember { MutableStateFlow<com.mochyy.mochymusic.models.MediaMetadata?>(null) }
     val metadataFlow = if (playingIdOf != null) playerConnection?.mediaMetadata ?: idle else idle
-    val nowPlaying by metadataFlow.collectAsState()
-    val isPlaying by (playerConnection?.isEffectivelyPlaying ?: remember { MutableStateFlow(false) }).collectAsState()
+    val nowPlaying by metadataFlow.collectAsStateWithLifecycle()
+    val isPlaying by (playerConnection?.isEffectivelyPlaying ?: remember { MutableStateFlow(false) }).collectAsStateWithLifecycle()
 
     // Sectioned here rather than trusting the caller: an index rail against an unsorted list is
-    // meaningless, and every caller wants it in index order anyway.
-    val sections = remember(items, query.text) {
+    // meaningless, and every caller wants it in index order anyway. Large libraries sort off the main thread.
+    val computed by produceState(
+        initialValue = remember(items) {
+            if (items.size <= 120) {
+                val secs = indexSections(items, nameOf)
+                Triple(
+                    secs.map { it.first },
+                    buildList<IndexedRow<T>> {
+                        secs.forEach { (section, entries) ->
+                            add(IndexedRow.Header(section))
+                            entries.forEach { add(IndexedRow.Entry(it)) }
+                        }
+                    },
+                    secs,
+                )
+            } else {
+                Triple(emptyList(), emptyList(), emptyList())
+            }
+        },
+        key1 = items,
+        key2 = query.text,
+    ) {
         val q = query.text.trim()
-        val visible = if (q.isBlank()) {
-            items
-        } else {
-            // The title or the line under it, so a search finds an artist's songs too.
-            items.filter {
+        val result = if (items.size <= 120) {
+            val visible = if (q.isBlank()) items else items.filter {
                 nameOf(it).contains(q, ignoreCase = true) || subtitleOf(it)?.contains(q, ignoreCase = true) == true
             }
-        }
-        indexSections(visible, nameOf)
-    }
-
-    val rows = remember(sections) {
-        buildList<IndexedRow<T>> {
-            sections.forEach { (section, entries) ->
-                add(IndexedRow.Header(section))
-                entries.forEach { add(IndexedRow.Entry(it)) }
+            val secs = indexSections(visible, nameOf)
+            val flatRows = buildList<IndexedRow<T>> {
+                secs.forEach { (section, entries) ->
+                    add(IndexedRow.Header(section))
+                    entries.forEach { add(IndexedRow.Entry(it)) }
+                }
+            }
+            Triple(secs.map { it.first }, flatRows, secs)
+        } else {
+            withContext(Dispatchers.Default) {
+                val visible = if (q.isBlank()) items else items.filter {
+                    nameOf(it).contains(q, ignoreCase = true) || subtitleOf(it)?.contains(q, ignoreCase = true) == true
+                }
+                val secs = indexSections(visible, nameOf)
+                val flatRows = buildList<IndexedRow<T>> {
+                    secs.forEach { (section, entries) ->
+                        add(IndexedRow.Header(section))
+                        entries.forEach { add(IndexedRow.Entry(it)) }
+                    }
+                }
+                Triple(secs.map { it.first }, flatRows, secs)
             }
         }
+        value = result
     }
+
+    val sectionHeaders = computed.first
+    val rows = computed.second
 
     val sectionIndex = remember(rows) {
         buildMap {
@@ -163,7 +199,7 @@ fun <T> LibraryEntityListScreen(
 
         if (sectionIndex.isNotEmpty()) {
             LibraryIndexRail(
-                sections = sections.map { it.first },
+                sections = sectionHeaders,
                 onSectionSelected = { key ->
                     sectionIndex[key]?.let { index ->
                         scope.launch { listState.animateScrollToItem(index) }

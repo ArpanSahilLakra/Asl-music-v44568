@@ -1348,6 +1348,11 @@ val LivingWallpaperBrightnessKey = floatPreferencesKey("livingWallpaperBrightnes
 val LivingWallpaperAmoledBlackKey = booleanPreferencesKey("livingWallpaperAmoledBlack")
 val LivingWallpaperBatterySaverKey = booleanPreferencesKey("livingWallpaperBatterySaver")
 val LivingWallpaperReducedMotionKey = booleanPreferencesKey("livingWallpaperReducedMotion")
+
+// Smart Search Suggestions, Smart Autoplay & Optional BYOK AI Smart Picks
+val SmartSuggestionsKey = booleanPreferencesKey("smartSuggestions")
+val SmartAutoplayKey = booleanPreferencesKey("smartAutoplay")
+val AiSmartPicksEnabledKey = booleanPreferencesKey("aiSmartPicksEnabled")
 val LivingWallpaperFpsLimitKey = intPreferencesKey("livingWallpaperFpsLimit")
 val LivingWallpaperAutoThemeKey = booleanPreferencesKey("livingWallpaperAutoTheme")
 val LivingWallpaperActiveVibeJsonKey = stringPreferencesKey("livingWallpaperActiveVibeJson")

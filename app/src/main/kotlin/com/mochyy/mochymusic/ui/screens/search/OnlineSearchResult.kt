@@ -30,7 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -114,6 +114,7 @@ private val SearchCategories = listOf(
     "Playlist" to FILTER_COMMUNITY_PLAYLIST,
     "Featured" to FILTER_FEATURED_PLAYLIST,
 )
+private val SearchCategoryLabels = SearchCategories.map { it.first }
 
 @Composable
 fun OnlineSearchResult(
@@ -130,10 +131,10 @@ fun OnlineSearchResult(
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
     val profilePicStr by rememberPreference(ProfilePicUriKey, defaultValue = "")
 
-    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
-    val searchFilter by viewModel.filter.collectAsState()
+    val searchFilter by viewModel.filter.collectAsStateWithLifecycle()
     val summary = viewModel.summaryPage
     val itemsPage by remember(searchFilter) {
         derivedStateOf { searchFilter?.value?.let { viewModel.viewStateMap[it] } }
@@ -246,16 +247,25 @@ fun OnlineSearchResult(
                 ),
             ) {
                 if (searchFilter == null) {
-
                     val page = summary
-                    if (page == null) {
+                    val errorMsg = viewModel.summaryError
+                    if (errorMsg != null && page == null) {
+                        item(key = "summary_error") {
+                            SearchErrorState(
+                                message = errorMsg,
+                                onRetry = { viewModel.retry() },
+                            )
+                        }
+                    } else if (page == null) {
                         item(key = "loading") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SearchLoadingDots()
-                            }
+                            SearchShimmerLoading(itemCount = 6, showPacManHeader = true)
+                        }
+                    } else if (top == null && page.summaries.all { it.items.isEmpty() }) {
+                        item(key = "summary_empty") {
+                            SearchEmptyState(
+                                title = stringResource(R.string.search_no_results),
+                                subtitle = stringResource(R.string.search_no_results_hint),
+                            )
                         }
                     } else {
                         if (top != null) {
@@ -307,28 +317,27 @@ fun OnlineSearchResult(
                         }
                     }
                 } else {
+                    val activeKey = searchFilter?.value.orEmpty()
                     val page = itemsPage
-                    if (page == null) {
+                    val errorMsg = viewModel.filterErrors[activeKey]
+                    val isLoadingMore = viewModel.loadingMoreMap[activeKey] == true
+                    if (errorMsg != null && page == null) {
+                        item(key = "filter_error") {
+                            SearchErrorState(
+                                message = errorMsg,
+                                onRetry = { viewModel.retry() },
+                            )
+                        }
+                    } else if (page == null) {
                         item(key = "filter_loading") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SearchLoadingDots()
-                            }
+                            SearchShimmerLoading(itemCount = 6, showPacManHeader = true)
                         }
                     } else if (page.items.isEmpty()) {
                         item(key = "filter_empty") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "No results",
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                                    color = SearchColors.Secondary,
-                                )
-                            }
+                            SearchEmptyState(
+                                title = stringResource(R.string.search_no_results),
+                                subtitle = stringResource(R.string.search_no_results_hint),
+                            )
                         }
                     } else {
                         items(
@@ -343,6 +352,20 @@ fun OnlineSearchResult(
                                 onLongClick = { onItemLongClick(item) },
                                 onMenu = { onItemLongClick(item) },
                             )
+                        }
+                        if (isLoadingMore) {
+                            item(key = "filter_loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    com.mochyy.mochymusic.ui.component.PacmanLoader(
+                                        size = 20.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -359,7 +382,7 @@ fun OnlineSearchResult(
             },
             below = {
                 SearchCategoryRow(
-                    categories = SearchCategories.map { it.first },
+                    categories = SearchCategoryLabels,
                     selectedIndex = selectedIndex,
                     onSelect = { index -> viewModel.filter.value = SearchCategories[index].second },
                 )

@@ -2,9 +2,11 @@
 
 package com.mochyy.mochymusic.ui.screens.search
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +67,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -551,6 +554,7 @@ fun SearchSectionHeader(
     large: Boolean = true,
     ruleAbove: Boolean = true,
     ruleBelow: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = SearchHorizontalPadding)) {
         if (ruleAbove) {
@@ -562,16 +566,27 @@ fun SearchSectionHeader(
             )
             Spacer(modifier = Modifier.height(18.dp))
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = if (large) 22.sp else 18.sp,
-                fontWeight = FontWeight.Bold,
-            ),
-            color = SearchColors.Primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = if (large) 22.sp else 18.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = SearchColors.Primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (action != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                action()
+            }
+        }
         Spacer(modifier = Modifier.height(if (ruleBelow) 12.dp else 16.dp))
         if (ruleBelow) {
             Box(
@@ -743,7 +758,11 @@ fun SearchCategoryRow(
         contentPadding = PaddingValues(horizontal = SearchHorizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(categories) { index, label ->
+        itemsIndexed(
+            items = categories,
+            key = { _, label -> label },
+            contentType = { _, _ -> "category_chip" },
+        ) { index, label ->
             val selected = index == selectedIndex
             Box(
                 modifier = Modifier
@@ -768,29 +787,37 @@ fun SearchCategoryRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchSimpleRow(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: Int? = null,
+    leadingIconContentDescription: String? = null,
     pill: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = SearchHorizontalPadding, vertical = 4.dp)
             .clip(RoundedCornerShape(if (pill) 14.dp else 0.dp))
             .then(if (pill) Modifier.background(SearchColors.Tile) else Modifier)
-            .clickable(onClick = onClick)
+            .then(clickModifier)
             .padding(horizontal = if (pill) 16.dp else 0.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
             Icon(
                 painter = painterResource(leadingIcon),
-                contentDescription = null,
+                contentDescription = leadingIconContentDescription,
                 tint = SearchColors.Secondary,
                 modifier = Modifier.size(20.dp),
             )
@@ -889,38 +916,101 @@ fun SearchArtwork(
 
 @Composable
 fun SearchLoadingDots(modifier: Modifier = Modifier) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "searchLoading")
-    Row(
+    com.mochyy.mochymusic.ui.component.PacManLoadingBanner(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        pacManColor = MaterialTheme.colorScheme.primary,
+        pelletColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        textColor = SearchColors.Secondary,
+    )
+}
+
+@Composable
+fun SearchShimmerLoading(
+    modifier: Modifier = Modifier,
+    itemCount: Int = 5,
+    showPacManHeader: Boolean = true,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        repeat(3) { index ->
-            val phase by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                    animation = androidx.compose.animation.core.tween(
-                        durationMillis = 900,
-                        delayMillis = index * 150,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f),
-                    ),
-                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-                ),
-                label = "searchLoadingDot$index",
+        if (showPacManHeader) {
+            com.mochyy.mochymusic.ui.component.PacManLoadingBanner(
+                pacManColor = MaterialTheme.colorScheme.primary,
+                pelletColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                textColor = SearchColors.Secondary,
             )
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .graphicsLayer {
-                        alpha = 0.3f + 0.7f * phase
-                        val s = 0.75f + 0.25f * phase
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .clip(CircleShape)
-                    .background(Color.White)
+        }
+        com.mochyy.mochymusic.ui.component.shimmer.ShimmerHost(
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            repeat(itemCount) {
+                com.mochyy.mochymusic.ui.component.shimmer.ListItemPlaceHolder()
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchEmptyState(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = SearchHorizontalPadding, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.search_off),
+            contentDescription = null,
+            tint = SearchColors.Secondary.copy(alpha = 0.65f),
+            modifier = Modifier.size(38.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = SearchColors.Primary,
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = SearchColors.Secondary,
             )
+        }
+    }
+}
+
+@Composable
+fun SearchErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = SearchHorizontalPadding, vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = SearchColors.Secondary,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        androidx.compose.material3.Button(
+            onClick = onRetry,
+            modifier = Modifier.testTag("search_retry_button"),
+        ) {
+            Text(text = androidx.compose.ui.res.stringResource(R.string.search_retry))
         }
     }
 }

@@ -77,7 +77,9 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.Download.STATE_COMPLETED
 import androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING
 import androidx.media3.exoplayer.offline.Download.STATE_QUEUED
+import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.ArtistItem
 import com.music.innertube.models.PlaylistItem
@@ -549,9 +551,11 @@ fun ArtistListItem(
         AsyncImage(
             model = artist.artist.thumbnailUrl?.resize(256, 256),
             contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(ListThumbnailSize)
-                .clip(CircleShape),
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         )
     },
     trailingContent = trailingContent,
@@ -575,12 +579,13 @@ fun ArtistGridItem(
     badges = badges,
     thumbnailContent = {
         AsyncImage(
-            model = artist.artist.thumbnailUrl?.resize(544, 544),
+            model = artist.artist.thumbnailUrl?.resize(384, 384),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         )
     },
     fillMaxWidth = fillMaxWidth,
@@ -1157,11 +1162,12 @@ fun ItemThumbnail(
             .fillMaxSize()
             .aspectRatio(thumbnailRatio)
             .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
         if (albumIndex == null) {
             // the box above already clips to the shape, a second clip here was just one more layer per cover
             AsyncImage(
-                model = thumbnailUrl?.resize(544, 544),
+                model = thumbnailUrl?.resize(384, 384),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1221,14 +1227,25 @@ fun LocalThumbnail(
 ) {
     val cropAlbumArt = LocalCropAlbumArt.current
 
+    val context = LocalContext.current
+    val imageModel = remember(context, thumbnailUrl) {
+        thumbnailUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(384, 384)
+                .build()
+        }
+    }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .aspectRatio(thumbnailRatio)
             .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
         AsyncImage(
-            model = thumbnailUrl,
+            model = imageModel,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -1236,8 +1253,8 @@ fun LocalThumbnail(
 
         AnimatedVisibility(
             visible = isActive,
-            enter = fadeIn(tween(500)),
-            exit = fadeOut(tween(500))
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200))
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -1326,6 +1343,9 @@ fun PlaylistThumbnail(
 ) {
     val cropAlbumArt = LocalCropAlbumArt.current
 
+    val singlePx = if (size <= 64.dp) 256 else 384
+    val quadPx = (singlePx / 2).coerceAtLeast(128)
+
     when (thumbnails.size) {
         0 -> Box(
             contentAlignment = Alignment.Center,
@@ -1337,7 +1357,7 @@ fun PlaylistThumbnail(
             placeHolder()
         }
         1 -> AsyncImage(
-            model = thumbnails[0].resize(544, 544),
+            model = thumbnails[0].resize(singlePx, singlePx),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             placeholder = painterResource(R.drawable.queue_music),
@@ -1345,11 +1365,13 @@ fun PlaylistThumbnail(
             modifier = modifier
                 .size(size)
                 .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         )
         else -> Box(
             modifier = modifier
                 .size(size)
                 .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         ) {
             listOf(
                 Alignment.TopStart,
@@ -1358,7 +1380,7 @@ fun PlaylistThumbnail(
                 Alignment.BottomEnd
             ).fastForEachIndexed { index, alignment ->
                 AsyncImage(
-                    model = thumbnails.getOrNull(index)?.resize(544, 544),
+                    model = thumbnails.getOrNull(index)?.resize(quadPx, quadPx),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     placeholder = painterResource(R.drawable.queue_music),
