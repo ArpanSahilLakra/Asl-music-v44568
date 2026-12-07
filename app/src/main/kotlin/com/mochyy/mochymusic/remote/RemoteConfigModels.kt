@@ -1,6 +1,7 @@
 package com.mochyy.mochymusic.remote
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import com.mochyy.mochymusic.BuildConfig
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -117,11 +118,12 @@ data class RemoteAdConfig(
     @SerialName("ad_source") val adSource: String = "admob",
 )
 
+@Immutable
 @Serializable
 data class RemoteCustomAd(
     @Serializable(with = FlexibleIdSerializer::class)
     @SerialName("id") val id: String,
-    @SerialName("placement") val placement: String = "banner",
+    @SerialName("placement") val placement: String = Placement.BANNER,
     @SerialName("title") val title: String,
     @SerialName("body") val body: String? = null,
     @SerialName("image_url") val imageUrl: String? = null,
@@ -134,7 +136,35 @@ data class RemoteCustomAd(
     @SerialName("impressions") val impressions: Long = 0L,
     @SerialName("clicks") val clicks: Long = 0L,
     @SerialName("created_at") val createdAt: String? = null,
-)
+    @SerialName("media_type") val mediaType: String = MEDIA_TYPE_IMAGE,
+    @SerialName("video_url") val videoUrl: String? = null,
+    @SerialName("muted") val muted: Boolean = true,
+    @SerialName("skip_after_seconds") val skipAfterSeconds: Int = DEFAULT_SKIP_AFTER_SECONDS,
+    @SerialName("max_per_day") val maxPerDay: Int = 0,
+) {
+    val isVideoAd: Boolean
+        get() = mediaType.equals(MEDIA_TYPE_VIDEO, ignoreCase = true) && !videoUrl.isNullOrBlank()
+
+    val effectiveSkipAfterSeconds: Int
+        get() = if (skipAfterSeconds > 0) skipAfterSeconds else DEFAULT_SKIP_AFTER_SECONDS
+
+    object Placement {
+        const val BANNER = "banner"
+        const val NATIVE = "native"
+        const val HOME_TOP = "home_top"
+        const val SEARCH_TOP = "search_top"
+        const val SEARCH_LIST = "search_list"
+        const val LIBRARY = "library"
+        const val PLAYER_BOTTOM = "player_bottom"
+        const val INTERSTITIAL = "interstitial"
+    }
+
+    companion object {
+        const val MEDIA_TYPE_IMAGE = "image"
+        const val MEDIA_TYPE_VIDEO = "video"
+        const val DEFAULT_SKIP_AFTER_SECONDS = 5
+    }
+}
 
 @Serializable
 data class RemoteFeatureFlag(
@@ -324,6 +354,15 @@ data class RemoteConfigSnapshot(
                 ad.placement.equals(placement, ignoreCase = true) &&
                 !isTimestampInFuture(ad.startsAt, now) &&
                 !isTimestampPassed(ad.endsAt, now)
+        }
+
+    fun customAdsFor(
+        placement: String,
+        dailyCounts: Map<String, Int>,
+        now: Instant = Instant.now(),
+    ): List<RemoteCustomAd> =
+        customAdsFor(placement, now).filter { ad ->
+            ad.maxPerDay <= 0 || (dailyCounts[ad.id] ?: 0) < ad.maxPerDay
         }
 
     fun pickWeighted(list: List<RemoteCustomAd>): RemoteCustomAd? {

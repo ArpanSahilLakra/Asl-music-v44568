@@ -1647,6 +1647,14 @@ private fun PlayerSheet(
                 } else {
                     PlayerTransportRow(modifier = transportModifier, flagshipGlyph = isTurntable)
                 }
+
+                if (state.isExpanded && lyricsProgress < 0.05f && !queuePageMounted && !studio.engaged) {
+                    com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                        placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.PLAYER_BOTTOM,
+                        slotKey = "player_bottom",
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
 
             // The Turntable's own controls, as its frame lays them out, above the card. They give

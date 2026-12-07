@@ -222,6 +222,14 @@ fun OnlineSearchResult(
     }
 
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
+    val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val remoteSnapshot by (remoteRepo?.snapshot?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) })
+    val searchListEveryN = remember(remoteSnapshot?.adConfig) {
+        com.mochyy.mochymusic.remote.RemoteAdPolicy.effectiveNativeEveryNItems(
+            config = remoteSnapshot?.adConfig ?: com.mochyy.mochymusic.remote.RemoteAdConfig(),
+            defaultItems = 8,
+        )
+    }
 
     val top = remember(summary, viewModel.query) {
         summary?.let { pickTopResult(it.summaries.flatMap { section -> section.items }, viewModel.query) }
@@ -268,6 +276,13 @@ fun OnlineSearchResult(
                             )
                         }
                     } else {
+                        item(key = "custom_search_top_ad_summary", contentType = "ad_search_top") {
+                            com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                                placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.SEARCH_TOP,
+                                slotKey = "search_top_summary_${viewModel.query}",
+                            )
+                        }
+
                         if (top != null) {
                             item(key = "top_header") {
                                 SearchSectionHeader(title = "Top Results", ruleAbove = false)
@@ -285,6 +300,8 @@ fun OnlineSearchResult(
                         }
 
                         var renderedSection = false
+                        var renderedResultCount = if (top != null) 1 else 0
+                        var summaryAdSlotIndex = 0
                         page.summaries.forEachIndexed { index, section ->
                             val rows = section.items.filter { it.id != top?.id }
                             if (rows.isNotEmpty()) {
@@ -297,18 +314,32 @@ fun OnlineSearchResult(
                                         ruleAbove = ruleAbove,
                                     )
                                 }
-                                items(
-                                    items = rows,
-                                    key = { "summary_${index}_${it.id}" },
-                                    contentType = { "resultRow" },
-                                ) { item ->
-                                    ResultRow(
-                                        item = item,
-                                        isActive = mediaMetadata?.id == item.id,
-                                        onClick = { onItemClick(item) },
-                                        onLongClick = { onItemLongClick(item) },
-                                        onMenu = { onItemLongClick(item) },
-                                    )
+                                rows.forEachIndexed { rowIdx, item ->
+                                    item(
+                                        key = "summary_${index}_${item.id}",
+                                        contentType = "resultRow",
+                                    ) {
+                                        ResultRow(
+                                            item = item,
+                                            isActive = mediaMetadata?.id == item.id,
+                                            onClick = { onItemClick(item) },
+                                            onLongClick = { onItemLongClick(item) },
+                                            onMenu = { onItemLongClick(item) },
+                                        )
+                                    }
+                                    renderedResultCount++
+                                    if (searchListEveryN > 0 && renderedResultCount % searchListEveryN == 0) {
+                                        val slotIndex = summaryAdSlotIndex++
+                                        item(
+                                            key = "search_list_ad_summary_${index}_${rowIdx}_$slotIndex",
+                                            contentType = "ad_search_list",
+                                        ) {
+                                            com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                                                placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.SEARCH_LIST,
+                                                slotKey = "search_list_summary_${viewModel.query}_$slotIndex",
+                                            )
+                                        }
+                                    }
                                 }
                                 item(key = "summary_gap_$index") {
                                     Spacer(modifier = Modifier.height(18.dp))
@@ -340,18 +371,39 @@ fun OnlineSearchResult(
                             )
                         }
                     } else {
-                        items(
-                            items = page.items,
-                            key = { it.id },
-                            contentType = { "resultRow" },
-                        ) { item ->
-                            ResultRow(
-                                item = item,
-                                isActive = mediaMetadata?.id == item.id,
-                                onClick = { onItemClick(item) },
-                                onLongClick = { onItemLongClick(item) },
-                                onMenu = { onItemLongClick(item) },
+                        item(key = "custom_search_top_ad_filter_$activeKey", contentType = "ad_search_top") {
+                            com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                                placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.SEARCH_TOP,
+                                slotKey = "search_top_${activeKey}_${viewModel.query}",
                             )
+                        }
+                        val chunkSize = searchListEveryN.coerceAtLeast(1)
+                        val chunks = page.items.chunked(chunkSize)
+                        chunks.forEachIndexed { chunkIndex, chunk ->
+                            items(
+                                items = chunk,
+                                key = { it.id },
+                                contentType = { "resultRow" },
+                            ) { item ->
+                                ResultRow(
+                                    item = item,
+                                    isActive = mediaMetadata?.id == item.id,
+                                    onClick = { onItemClick(item) },
+                                    onLongClick = { onItemLongClick(item) },
+                                    onMenu = { onItemLongClick(item) },
+                                )
+                            }
+                            if (chunk.size == chunkSize) {
+                                item(
+                                    key = "search_list_ad_filter_${activeKey}_$chunkIndex",
+                                    contentType = "ad_search_list",
+                                ) {
+                                    com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                                        placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.SEARCH_LIST,
+                                        slotKey = "search_list_${activeKey}_${viewModel.query}_$chunkIndex",
+                                    )
+                                }
+                            }
                         }
                         if (isLoadingMore) {
                             item(key = "filter_loading_more") {

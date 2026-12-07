@@ -132,6 +132,9 @@ fun RemoteControlOverlayHost(
     val userState by repository.userState.collectAsState()
     val shortUserId by repository.shortUserId.collectAsState()
     val pendingDirectMessages by repository.pendingDirectMessages.collectAsState()
+    val isPlaying by repository.isPlaying.collectAsState()
+    val interstitialStateLoaded by repository.interstitialStateLoaded.collectAsState()
+    var activeInterstitialAd by remember { mutableStateOf<RemoteCustomAd?>(null) }
 
     // In-app update download & installer state (kept at host root so ActivityResult callbacks survive dialog dismissal)
     var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
@@ -590,6 +593,41 @@ fun RemoteControlOverlayHost(
                     }
                 }
             } else null,
+        )
+        return
+    }
+
+    // Priority 8: Full-screen custom interstitial on app open (never while music is playing,
+    // never back-to-back, at most once per 20 minutes or app_open_gap_minutes).
+    val adSource = snapshot.adConfig.adSource.trim().lowercase()
+    val wantsCustomInterstitial = adSource == "custom" || adSource == "both"
+    val canEvaluateInterstitial = launchIntroDone &&
+        privacyConsentLoaded &&
+        privacyConsentAccepted &&
+        interstitialStateLoaded &&
+        wantsCustomInterstitial &&
+        RemoteAdPolicy.isAppOpenEnabled(snapshot.adConfig, isVip = userState.vip)
+
+    LaunchedEffect(
+        canEvaluateInterstitial,
+        isPlaying,
+        snapshot.customAds,
+        activeInterstitialAd,
+    ) {
+        if (!canEvaluateInterstitial || isPlaying || activeInterstitialAd != null) return@LaunchedEffect
+        if (!repository.canShowInterstitial()) return@LaunchedEffect
+        val eligible = repository.filterEligibleCustomAds(
+            snapshot.customAdsFor(RemoteCustomAd.Placement.INTERSTITIAL, Instant.now()),
+        )
+        val picked = snapshot.pickWeighted(eligible) ?: return@LaunchedEffect
+        repository.markInterstitialShown()
+        activeInterstitialAd = picked
+    }
+
+    activeInterstitialAd?.let { interstitialAd ->
+        com.mochyy.mochymusic.ui.component.CustomInterstitialAd(
+            ad = interstitialAd,
+            onDismiss = { activeInterstitialAd = null },
         )
     }
 }

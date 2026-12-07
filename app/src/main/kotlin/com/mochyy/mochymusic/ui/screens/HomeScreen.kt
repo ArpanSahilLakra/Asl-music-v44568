@@ -1438,6 +1438,12 @@ fun HomeScreen(
                 }
 
                 if (!launchHold) {
+                    item(key = "custom_home_top_ad", contentType = "ad_home_top") {
+                        com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                            placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.HOME_TOP,
+                            slotKey = "home_top",
+                        )
+                    }
                     item(key = "remote_home_section", contentType = "remote_home") {
                         com.mochyy.mochymusic.remote.RemoteHomeSection()
                     }

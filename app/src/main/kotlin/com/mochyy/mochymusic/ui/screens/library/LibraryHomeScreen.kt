@@ -166,6 +166,13 @@ fun LibraryHomeScreen(
                 return@LibraryScaffold
             }
 
+            item(key = "custom_library_top_ad", contentType = "ad_library") {
+                com.mochyy.mochymusic.ui.component.RemoteCustomPlacementAdSlot(
+                    placement = com.mochyy.mochymusic.remote.RemoteCustomAd.Placement.LIBRARY,
+                    slotKey = "library_${tab.name}",
+                )
+            }
+
             when (tab) {
                 LibraryTab.All -> {
                     libraryProgressCards(downloads, localImports, openTransfer)

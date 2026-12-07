@@ -48,6 +48,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -133,21 +134,35 @@ class RemoteConfigRepository @Inject constructor(
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    private val _dailyAdCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val dailyAdCounts: StateFlow<Map<String, Int>> = _dailyAdCounts.asStateFlow()
+
+    private val _lastInterstitialShownMs = MutableStateFlow(0L)
+    val lastInterstitialShownMs: StateFlow<Long> = _lastInterstitialShownMs.asStateFlow()
+
+    private val _interstitialStateLoaded = MutableStateFlow(false)
+    val interstitialStateLoaded: StateFlow<Boolean> = _interstitialStateLoaded.asStateFlow()
+
     private val fetchMutex = Mutex()
     private val heartbeatMutex = Mutex()
     private val countersMutex = Mutex()
     private val messageAckMutex = Mutex()
     private val userIdMutex = Mutex()
     private val crashUploadMutex = Mutex()
+    private val adCapMutex = Mutex()
     private val loopControlLock = Any()
 
     private val lastConfigAttemptMs = AtomicLong(0L)
     private val lastPlayPauseHeartbeatElapsedMs = AtomicLong(0L)
     private val lastVisibilityHeartbeatElapsedMs = AtomicLong(0L)
     private val persistedLoaded = AtomicBoolean(false)
+    private val interstitialShownThisSession = AtomicBoolean(false)
 
     @Volatile
     private var cachedFullUserId: String? = null
+
+    @Volatile
+    private var dailyAdCountsDate: String = LocalDate.now().toString()
 
     private var usageCounters = RemoteUsageCounters()
     private var dismissedDirectMessageIds: Set<String> = emptySet()
@@ -253,9 +268,35 @@ class RemoteConfigRepository @Inject constructor(
                         applyFeatureFlagSideEffects(restored)
                     }
             }
+
+            val today = LocalDate.now().toString()
+            val storedAdDate = prefs[CustomAdDailyDateKey]
+            adCapMutex.withLock {
+                if (storedAdDate == today) {
+                    val rawCounts = prefs[CustomAdDailyCountsKey]
+                    val restoredCounts = if (!rawCounts.isNullOrBlank()) {
+                        runCatching { json.decodeFromString<Map<String, Int>>(rawCounts) }.getOrNull().orEmpty()
+                    } else {
+                        emptyMap()
+                    }
+                    val merged = restoredCounts.toMutableMap()
+                    _dailyAdCounts.value.forEach { (id, count) ->
+                        merged[id] = (merged[id] ?: 0) + count
+                    }
+                    dailyAdCountsDate = today
+                    _dailyAdCounts.value = merged
+                } else {
+                    dailyAdCountsDate = today
+                    if (_dailyAdCounts.value.isEmpty()) {
+                        _dailyAdCounts.value = emptyMap()
+                    }
+                }
+            }
+            _lastInterstitialShownMs.value = prefs[CustomAdLastInterstitialMsKey] ?: 0L
         }
         persistedLoaded.set(true)
         _privacyConsentLoaded.value = true
+        _interstitialStateLoaded.value = true
     }
 
     /**
@@ -913,10 +954,92 @@ class RemoteConfigRepository @Inject constructor(
             }
         }
 
+    fun currentDailyAdCounts(): Map<String, Int> {
+        val today = LocalDate.now().toString()
+        if (dailyAdCountsDate != today) {
+            dailyAdCountsDate = today
+            _dailyAdCounts.value = emptyMap()
+            scope.launch(Dispatchers.IO) {
+                adCapMutex.withLock {
+                    runCatching {
+                        context.dataStore.edit { prefs ->
+                            prefs[CustomAdDailyDateKey] = today
+                            prefs[CustomAdDailyCountsKey] = "{}"
+                        }
+                    }
+                }
+            }
+        }
+        return _dailyAdCounts.value
+    }
+
+    fun filterEligibleCustomAds(ads: List<RemoteCustomAd>): List<RemoteCustomAd> {
+        if (ads.isEmpty()) return emptyList()
+        val counts = currentDailyAdCounts()
+        return ads.filter { ad ->
+            ad.maxPerDay <= 0 || (counts[ad.id] ?: 0) < ad.maxPerDay
+        }
+    }
+
+    fun canShowInterstitial(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!_interstitialStateLoaded.value) return false
+        if (_isPlaying.value) return false
+        if (interstitialShownThisSession.get()) return false
+        val gapMinutes = maxOf(
+            DEFAULT_INTERSTITIAL_GAP_MINUTES,
+            RemoteAdPolicy.effectiveAppOpenGapMinutes(
+                _snapshot.value.adConfig,
+                DEFAULT_INTERSTITIAL_GAP_MINUTES,
+            ),
+        )
+        val lastShown = _lastInterstitialShownMs.value
+        if (lastShown > 0L && (nowMs - lastShown) < gapMinutes * 60_000L) {
+            return false
+        }
+        return true
+    }
+
+    fun markInterstitialShown(nowMs: Long = System.currentTimeMillis()) {
+        interstitialShownThisSession.set(true)
+        _lastInterstitialShownMs.value = nowMs
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                context.dataStore.edit { prefs ->
+                    prefs[CustomAdLastInterstitialMsKey] = nowMs
+                }
+            }
+        }
+    }
+
+    private fun incrementDailyAdCount(adId: String) {
+        val today = LocalDate.now().toString()
+        scope.launch(Dispatchers.IO) {
+            adCapMutex.withLock {
+                val base = if (dailyAdCountsDate == today) {
+                    _dailyAdCounts.value.toMutableMap()
+                } else {
+                    dailyAdCountsDate = today
+                    mutableMapOf()
+                }
+                base[adId] = (base[adId] ?: 0) + 1
+                val updated = base.toMap()
+                _dailyAdCounts.value = updated
+                runCatching {
+                    val encoded = json.encodeToString(updated)
+                    context.dataStore.edit { prefs ->
+                        prefs[CustomAdDailyDateKey] = today
+                        prefs[CustomAdDailyCountsKey] = encoded
+                    }
+                }
+            }
+        }
+    }
+
     fun recordCustomAdImpression(id: String) {
         val trimmedId = id.trim()
         if (trimmedId.isEmpty()) return
         if (!recordedAdImpressionIds.add(trimmedId)) return
+        incrementDailyAdCount(trimmedId)
         trackCustomAdEvent(adId = trimmedId, event = "impression")
     }
 
@@ -1008,6 +1131,7 @@ class RemoteConfigRepository @Inject constructor(
         private const val HEARTBEAT_INTERVAL_MS = 60L * 1000L
         private const val PLAY_PAUSE_MIN_INTERVAL_MS = 30L * 1000L
         private const val VISIBILITY_HEARTBEAT_DEBOUNCE_MS = 2_000L
+        private const val DEFAULT_INTERSTITIAL_GAP_MINUTES = 20
         const val MAX_FEEDBACK_LENGTH = 1000
 
         private const val FAST_PREFS_NAME = "remote_user_state_fast"
@@ -1053,6 +1177,9 @@ class RemoteConfigRepository @Inject constructor(
         private val DismissedDirectMessageIdsKey = stringSetPreferencesKey("remote_dismissed_direct_message_ids")
         private val PendingAckDirectMessageIdsKey = stringSetPreferencesKey("remote_pending_ack_direct_message_ids")
         private val PendingDirectMessagesKey = stringPreferencesKey("remote_pending_direct_messages_json")
+        private val CustomAdDailyDateKey = stringPreferencesKey("remote_custom_ad_daily_date")
+        private val CustomAdDailyCountsKey = stringPreferencesKey("remote_custom_ad_daily_counts_json")
+        private val CustomAdLastInterstitialMsKey = longPreferencesKey("remote_custom_ad_last_interstitial_ms")
 
         private val CounterPlaysKey = intPreferencesKey("remote_counter_plays")
         private val CounterDownloadsKey = intPreferencesKey("remote_counter_downloads")
