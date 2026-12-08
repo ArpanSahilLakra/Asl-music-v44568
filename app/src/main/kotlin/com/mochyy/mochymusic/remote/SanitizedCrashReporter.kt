@@ -1,6 +1,8 @@
 package com.mochyy.mochymusic.remote
 
 import android.content.Context
+import android.os.Build
+import com.mochyy.mochymusic.BuildConfig
 import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -65,6 +67,10 @@ object SanitizedCrashReporter {
      */
     internal fun formatSanitizedStackTrace(throwable: Throwable): String {
         val sb = StringBuilder(1024)
+        val header = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | App ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n"
+        if (!appendWithinLimit(sb, header)) {
+            return sb.toString().take(MAX_CRASH_LENGTH)
+        }
         val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         var current: Throwable? = throwable
         var depth = 0

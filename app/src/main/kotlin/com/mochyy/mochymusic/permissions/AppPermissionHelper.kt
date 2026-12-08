@@ -1,11 +1,14 @@
 package com.mochyy.mochymusic.permissions
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,22 +28,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import com.mochyy.mochymusic.alarm.MusicAlarmScheduler
+import com.mochyy.mochymusic.utils.dataStore
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.map
 
 object AppPermissionHelper {
     private const val PREFS_NAME = "asl_beats_permission_prefs"
     private const val KEY_DENIAL_PREFIX = "denials_"
     private const val KEY_FIRST_DOWNLOAD_NOTIF_ASKED = "first_download_notif_asked"
 
+    val FirstRunSetupCompletedKey = booleanPreferencesKey("first_run_setup_completed")
+
     private val _downloadStartedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val downloadStartedEvents: SharedFlow<Unit> = _downloadStartedEvents.asSharedFlow()
 
     fun notifyDownloadStarted() {
         _downloadStartedEvents.tryEmit(Unit)
+    }
+
+    fun firstRunSetupCompletedFlow(context: Context): Flow<Boolean> =
+        context.applicationContext.dataStore.data.map { prefs ->
+            prefs[FirstRunSetupCompletedKey] ?: false
+        }
+
+    suspend fun markFirstRunSetupCompleted(context: Context) {
+        runCatching {
+            context.applicationContext.dataStore.edit { prefs ->
+                prefs[FirstRunSetupCompletedKey] = true
+            }
+        }
     }
 
     fun audioLibraryPermission(): String =
@@ -70,6 +94,70 @@ object AppPermissionHelper {
 
     fun isExactAlarmGranted(context: Context): Boolean =
         MusicAlarmScheduler.canScheduleExactAlarms(context)
+
+    fun isBatteryUnrestricted(context: Context): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return runCatching { powerManager.isIgnoringBatteryOptimizations(context.packageName) }
+            .getOrDefault(true)
+    }
+
+    fun isIgnoreBatteryPermissionDeclared(context: Context): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            }
+            packageInfo.requestedPermissions?.any {
+                it == Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+            } == true
+        }.getOrDefault(false)
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        if (isIgnoreBatteryPermissionDeclared(context)) {
+            val directIntent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launched = runCatching {
+                context.startActivity(directIntent)
+                true
+            }.getOrDefault(false)
+            if (launched) return
+        }
+
+        val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(settingsIntent) }
+            .onFailure { openAppSettings(context) }
+    }
+
+    fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    fun isPermanentlyDenied(
+        context: Context,
+        permission: String,
+        askedThisRun: Boolean,
+    ): Boolean {
+        if (isPermissionGranted(context, permission)) return false
+        if (getDenialCount(context, permission) >= 2) return true
+        if (!askedThisRun) return false
+        val activity = findActivity(context) ?: return false
+        return !ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+    }
 
     fun getDenialCount(context: Context, permission: String): Int =
         context.applicationContext

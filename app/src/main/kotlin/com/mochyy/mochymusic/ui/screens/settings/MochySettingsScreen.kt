@@ -141,6 +141,8 @@ private val LocalizedSettingsTitles = mapOf(
     "Swipe down anywhere to close" to R.string.customise_swipe_down_anywhere,
     "Open with your finger" to R.string.customise_swipe_up_follows,
     "Send feedback" to R.string.send_feedback,
+    "Permissions and setup" to R.string.settings_permissions_and_setup,
+    "Share ASL Beats" to R.string.share_asl_beats,
 )
 private val LocalizedSettingsPages = mapOf(
     "App behaviour" to R.string.settings_app_behaviour,
@@ -261,14 +263,15 @@ private val SettingsIndex = listOf(
     SettingsEntry("Living Lock Screen", "Living Lock Screen", com.mochyy.mochymusic.ui.screens.wallpaper.ROUTE_LIVING_LOCK_SCREEN, "living lock screen live wallpaper dream pulse cosmos ambient album amoled battery saver fps beat reaction"),
     SettingsEntry("Find This Vibe", "Find This Vibe", com.mochyy.mochymusic.ui.screens.vibe.ROUTE_FIND_THIS_VIBE, "find this vibe ai emotion mood atmosphere energy discovery playlist"),
 
-    // Permissions
-    SettingsEntry("Permissions", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "permissions notifications audio music files microphone alarms reminders exact alarm privacy"),
+    // Permissions & Setup
+    SettingsEntry("Permissions and setup", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "permissions setup guide onboarding battery notifications audio music files microphone alarms reminders exact alarm privacy"),
     SettingsEntry("Notifications permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "post notifications downloads alarms"),
     SettingsEntry("Music & audio files permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "read media audio local library scan storage"),
     SettingsEntry("Microphone permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "record audio voice dj hum search mic"),
     SettingsEntry("Alarms & reminders permission", "Permissions", com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS, "schedule exact alarm wake music"),
 
-    // Feedback, Privacy & ASL ID
+    // Share, Feedback, Privacy & ASL ID
+    SettingsEntry("Share ASL Beats", "Support", "remote_share_app", "share asl beats app friends link invite recommend support"),
     SettingsEntry("Send feedback", "Feedback", ROUTE_SEND_FEEDBACK, "send feedback bug report song request idea suggestion support contact"),
     SettingsEntry("My ASL ID", "Privacy & Support", "remote_my_asl_id", "my asl id user id support code copy"),
     SettingsEntry("Privacy policy", "Privacy & Support", "remote_privacy_policy", "privacy policy data notice terms"),
@@ -337,6 +340,12 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                     com.mochyy.mochymusic.remote.openExternalUrlSafely(
                         settingsContext,
                         com.mochyy.mochymusic.remote.SupabaseConfig.PRIVACY_POLICY_URL,
+                    )
+                }
+                route == "remote_share_app" -> {
+                    com.mochyy.mochymusic.remote.shareAslBeatsApp(
+                        settingsContext,
+                        snapshot?.appConfig ?: com.mochyy.mochymusic.remote.RemoteAppConfig(),
                     )
                 }
                 route == "remote_my_asl_id" -> {
@@ -689,7 +698,7 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                         )
 
                         CategoryBubble(
-                            title = "Permissions",
+                            title = stringResource(R.string.settings_permissions_and_setup),
                             iconRes = R.drawable.security,
                             selected = selected == com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS,
                             onClick = { open(com.mochyy.mochymusic.ui.screens.ai.ROUTE_PERMISSIONS_SETTINGS) }
@@ -700,6 +709,14 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                             iconRes = R.drawable.library_add,
                             selected = selected == "modules",
                             onClick = { open("modules") }
+                        )
+
+                        CategoryBubble(
+                            title = stringResource(R.string.share_asl_beats),
+                            subtitle = stringResource(R.string.share_asl_beats_subtitle),
+                            iconRes = R.drawable.share,
+                            selected = false,
+                            onClick = { open("remote_share_app") }
                         )
 
                         CategoryBubble(
@@ -834,15 +851,25 @@ internal fun CategoryBubble(
     onClick: () -> Unit,
     // lit while its page is open beside the list on a wide screen
     selected: Boolean = false,
+    subtitle: String? = null,
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .then(
+                if (subtitle.isNullOrBlank()) {
+                    Modifier.height(64.dp)
+                } else {
+                    Modifier
+                }
+            )
             .clip(RoundedCornerShape(22.dp))
             .background(if (selected) SelectedBubbleColor else BubbleColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(
+                horizontal = 16.dp,
+                vertical = if (subtitle.isNullOrBlank()) 0.dp else 12.dp,
+            ),
         contentAlignment = Alignment.CenterStart
     ) {
         Row(
@@ -864,13 +891,26 @@ internal fun CategoryBubble(
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = title,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 17.sp,
-                color = Color.White,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                    color = Color.White,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
+                }
+            }
         }
     }
 }

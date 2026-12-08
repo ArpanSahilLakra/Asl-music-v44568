@@ -482,6 +482,11 @@
     <string name="custom_ad_close">Close</string>
     <string name="custom_ad_skip">Skip</string>
     <string name="custom_ad_skip_in">Skip in %1$ds</string>
+    <string name="notification_tap_to_resume">Tap to resume playback</string>
+    <string name="notification_resume_action">Resume</string>
+    <string name="notification_alarm_playing_text">Playing your morning mix (%1$ds gentle fade-in)</string>
+    <string name="notification_alarm_tap_to_play">Tap to play your wake-up mix</string>
+    <string name="notification_alarm_play_action">Play</string>
     <string name="share_asl_beats">Share ASL Beats</string>
     <string name="share_asl_beats_title">ASL Beats</string>
     <string name="share_asl_beats_message">Check out ASL Beats for streaming music without ads: %1$s</string>
@@ -535,4 +540,48 @@
     <string name="settings_ai_smart_picks">AI smart picks</string>
     <string name="settings_ai_smart_picks_desc">Uses your configured AI key with song titles and artists only for autoplay and vague searches</string>
     <string name="pacman_loading_desc">Loading</string>
+
+    <!-- First-Run Permissions Setup & Share ASL Beats -->
+    <string name="back">Back</string>
+    <string name="settings_permissions_and_setup">Permissions and setup</string>
+    <string name="permissions_screen_intro">ASL Beats only asks for permissions when you need them. You can review or rerun the setup guide anytime.</string>
+    <string name="permissions_setup_guide_title">Permissions setup guide</string>
+    <string name="permissions_setup_guide_desc">Walk through notifications, local music files, and background playback step by step.</string>
+    <string name="permissions_setup_guide_button">Start</string>
+    <string name="permissions_notifications_legacy_desc">Allowed automatically on Android 12 and earlier.</string>
+    <string name="permissions_manage">Manage</string>
+    <string name="permissions_status_allowed">Allowed</string>
+    <string name="permissions_status_restricted">Optimized</string>
+
+    <string name="setup_step_counter">Step %1$d of %2$d</string>
+    <string name="setup_skip">Skip</string>
+    <string name="setup_allow">Allow</string>
+    <string name="setup_not_now">Not now</string>
+    <string name="setup_continue">Continue</string>
+    <string name="setup_done">Done</string>
+    <string name="setup_open_settings">Open settings</string>
+    <string name="setup_already_allowed">Already allowed</string>
+    <string name="setup_permission_denied_hint">Permission was previously denied. You can enable it anytime in Settings.</string>
+
+    <string name="setup_notifications_title">Notifications</string>
+    <string name="setup_notifications_reason">Show playback controls and download progress.</string>
+    <string name="setup_music_files_title">Music files</string>
+    <string name="setup_music_files_reason">Play songs stored on your phone.</string>
+    <string name="setup_battery_title">Background playback</string>
+    <string name="setup_battery_reason">Keep music playing in the background.</string>
+    <string name="setup_battery_hint">Choose ASL Beats in battery settings and set it to Unrestricted so playback does not pause when the screen is off.</string>
+
+    <string name="setup_later_title">Asked only when needed</string>
+    <string name="setup_later_subtitle">We will not ask for these now—only if you decide to use those features later.</string>
+    <string name="setup_later_badge">Later</string>
+    <string name="setup_later_mic_title">Microphone</string>
+    <string name="setup_later_mic_reason">Only asked when you use humming or voice search.</string>
+    <string name="setup_later_alarms_title">Alarms</string>
+    <string name="setup_later_alarms_reason">Only asked when you enable a music alarm.</string>
+
+    <string name="setup_all_set_title">You\'re all set</string>
+    <string name="setup_all_set_subtitle">You can change any permission later from Settings &gt; Permissions and setup.</string>
+
+    <string name="share_asl_beats_subtitle">Support us by sharing the app with friends</string>
+    <string name="share_home_card_title">Enjoying ASL Beats? Share it with friends</string>
 </resources>

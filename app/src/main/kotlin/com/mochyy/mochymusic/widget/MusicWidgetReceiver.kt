@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import com.mochyy.mochymusic.playback.MusicService
 
@@ -15,59 +14,35 @@ class MusicWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
+        appWidgetIds: IntArray,
     ) {
-
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_WIDGET
-            }
-            try {
-                androidx.core.content.ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) {
-
-            }
-        }
-
+        // Never call startForegroundService from background widget refreshes.
+        MusicService.requestWidgetRefresh()
     }
 
     override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetId: Int,
-        newOptions: Bundle
+        newOptions: Bundle,
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_WIDGET
-            }
-            try {
-                androidx.core.content.ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) {
-
-            }
-        }
+        MusicService.requestWidgetRefresh()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
 
-        when (intent.action) {
+        when (val action = intent.action) {
             ACTION_PLAY_PAUSE, ACTION_LIKE, ACTION_NEXT, ACTION_PREVIOUS -> {
                 if (com.mochyy.mochymusic.remote.RemoteConfigRepository.isBannedFast(context)) {
                     return
                 }
-                val serviceIntent = Intent(context, MusicService::class.java).apply {
-                    action = intent.action
-                    putExtras(intent)
-                }
-                try {
-                    androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
-                } catch (e: Exception) {
-
-                }
+                val pendingResult = goAsync()
+                WidgetPlaybackController.dispatch(context, pendingResult, action)
+            }
+            ACTION_UPDATE_WIDGET -> {
+                MusicService.requestWidgetRefresh()
             }
         }
     }

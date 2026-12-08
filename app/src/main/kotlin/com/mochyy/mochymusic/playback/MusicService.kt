@@ -4,10 +4,14 @@
 
 package com.mochyy.mochymusic.playback
 
+import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.content.ComponentName
@@ -21,7 +25,11 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.ConnectivityManager
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.datastore.preferences.core.edit
@@ -76,8 +84,11 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.MoreExecutors
 import com.mochyy.mochymusic.utils.followAppProxy
 import com.music.innertube.YouTube
@@ -789,60 +800,94 @@ class MusicService :
 
             if (hasBluetooth) {
                 if (dataStore.get(ResumeOnBluetoothConnectKey, false)) {
-                    if (player.playbackState == Player.STATE_READY && !player.isPlaying) {
-                        player.play()
+                    if (::player.isInitialized && player.playbackState == Player.STATE_READY && !player.isPlaying) {
+                        requestBackgroundSafePlay("bluetooth_connect")
                     }
                 }
             }
         }
     }
 
+    /**
+     * Wraps [DefaultMediaNotificationProvider] so asynchronous artwork-loaded callbacks
+     * skip notification updates when the session is no longer active and never crash the
+     * process with [ForegroundServiceStartNotAllowedException] if Android blocks a background
+     * foreground-service promotion.
+     */
+    private inner class SafeMediaNotificationProvider(
+        private val delegate: DefaultMediaNotificationProvider,
+    ) : MediaNotification.Provider {
+
+        override fun createNotification(
+            mediaSession: MediaSession,
+            customLayout: ImmutableList<CommandButton>,
+            actionFactory: MediaNotification.ActionFactory,
+            onNotificationChangedCallback: MediaNotification.Provider.Callback,
+        ): MediaNotification {
+            val safeCallback = MediaNotification.Provider.Callback { notification ->
+                if (!isSessionActiveForNotification()) {
+                    Timber.tag(TAG).d("Skipping async media notification update: player session inactive")
+                    return@Callback
+                }
+                try {
+                    onNotificationChangedCallback.onNotificationChanged(notification)
+                } catch (e: Exception) {
+                    if (isForegroundServiceStartNotAllowed(e)) {
+                        Timber.tag(TAG).w(
+                            e,
+                            "ForegroundServiceStartNotAllowedException in async notification bitmap callback",
+                        )
+                        postTapToResumeNotification()
+                    } else {
+                        throw e
+                    }
+                }
+            }
+            return delegate.createNotification(
+                mediaSession,
+                customLayout,
+                actionFactory,
+                safeCallback,
+            )
+        }
+
+        override fun handleCustomCommand(
+            session: MediaSession,
+            action: String,
+            extras: Bundle,
+        ): Boolean = delegate.handleCustomCommand(session, action, extras)
+    }
+
+    private val mediaSessionServiceListener = object : MediaSessionService.Listener {
+        override fun onForegroundServiceStartNotAllowedException() {
+            Timber.tag(TAG).w(
+                "MediaSessionService.Listener.onForegroundServiceStartNotAllowedException triggered; posting Tap to resume notification",
+            )
+            postTapToResumeNotification()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        runningInstance = this
 
         playerInitialized.value = false
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = getSystemService(NotificationManager::class.java)
-                nm?.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        getString(R.string.music_player),
-                        NotificationManager.IMPORTANCE_LOW
-                    )
-                )
-            }
-            val pending = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE
-            )
-            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(getString(R.string.music_player))
-                .setContentText("")
-                .setSmallIcon(R.drawable.mochy_notification)
-                .setContentIntent(pending)
-                .setOngoing(true)
-                .build()
-            startForeground(NOTIFICATION_ID, notification)
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to create foreground notification")
-            reportException(e)
-        }
+        ensureMediaNotificationChannel()
+        setListener(mediaSessionServiceListener)
 
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider(
-                this,
-                { NOTIFICATION_ID },
-                CHANNEL_ID,
-                R.string.music_player
-            )
-                .apply {
+            SafeMediaNotificationProvider(
+                DefaultMediaNotificationProvider(
+                    this,
+                    { NOTIFICATION_ID },
+                    CHANNEL_ID,
+                    R.string.music_player
+                ).apply {
                     setSmallIcon(R.drawable.mochy_notification)
                 },
+            ),
         )
         audioOutputs.onRouteChanged = ::applyOutputRoute
         audioOutputs.preferUsb = dataStore.get(PreferUsbDacKey, false)
@@ -1959,7 +2004,151 @@ class MusicService :
         }
     }
 
+    private fun ensureMediaNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.music_player),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+        }
+    }
+
+    private fun isSessionActiveForNotification(): Boolean {
+        if (!isRunning || !::player.isInitialized || !::mediaSession.isInitialized) return false
+        return player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE
+    }
+
+    private fun isForegroundServiceStartNotAllowed(error: Throwable): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            error is ForegroundServiceStartNotAllowedException
+
+    private fun postTapToResumeNotification() {
+        val songTitle = currentSong.value?.song?.title
+            ?: currentMediaMetadata.value?.title
+        postTapToResumeNotification(this, songTitle)
+    }
+
+    private fun cancelTapToResumeNotification() {
+        runCatching {
+            NotificationManagerCompat.from(this).cancel(RESUME_NOTIFICATION_ID)
+        }
+    }
+
+    /**
+     * Routes background resume requests through [MediaController] so Media3 applies its
+     * foreground-service rules, falling back to a non-foreground "Tap to resume" notification
+     * if Android rejects background foreground-service promotion.
+     */
+    private fun requestBackgroundSafePlay(source: String) {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            enforceBanStopPlayback()
+            return
+        }
+        val sessionToken = SessionToken(this, ComponentName(this, MusicService::class.java))
+        val future = MediaController.Builder(applicationContext, sessionToken).buildAsync()
+        future.addListener(
+            {
+                try {
+                    val controller = future.get()
+                    if (controller.mediaItemCount > 0) {
+                        if (controller.playbackState == Player.STATE_IDLE) {
+                            controller.prepare()
+                        }
+                        controller.play()
+                    } else {
+                        Timber.tag(TAG).d("Skipping background play (%s): empty queue", source)
+                    }
+                } catch (e: Exception) {
+                    val cause = e.cause ?: e
+                    if (isForegroundServiceStartNotAllowed(e) || isForegroundServiceStartNotAllowed(cause)) {
+                        Timber.tag(TAG).w(
+                            cause,
+                            "ForegroundServiceStartNotAllowedException on background play (%s)",
+                            source,
+                        )
+                        postTapToResumeNotification()
+                    } else {
+                        Timber.tag(TAG).w(e, "Background play via MediaController failed (%s)", source)
+                    }
+                } finally {
+                    MediaController.releaseFuture(future)
+                }
+            },
+            ContextCompat.getMainExecutor(this),
+        )
+    }
+
+    fun resumePlaybackFromForeground() {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            enforceBanStopPlayback()
+            return
+        }
+        cancelTapToResumeNotification()
+        if (!::player.isInitialized) return
+        if (player.mediaItemCount > 0) {
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
+            if (!player.isPlaying) {
+                player.play()
+            }
+        }
+    }
+
+    fun startAlarmPlaybackFromForeground(
+        label: String?,
+        fadeSeconds: Int,
+        targetSongId: String?,
+        targetPlaylistId: String?,
+    ) {
+        if (remoteConfigRepository.isCurrentlyBanned()) {
+            enforceBanStopPlayback()
+            return
+        }
+        cancelTapToResumeNotification()
+        val intent = Intent(this, MusicService::class.java).apply {
+            action = ACTION_START_ALARM_PLAYBACK
+            putExtra(EXTRA_ALARM_LABEL, label)
+            putExtra(EXTRA_ALARM_FADE_IN_SECONDS, fadeSeconds)
+            if (!targetSongId.isNullOrBlank()) {
+                putExtra(EXTRA_ALARM_TARGET_SONG_ID, targetSongId)
+            }
+            if (!targetPlaylistId.isNullOrBlank()) {
+                putExtra(EXTRA_ALARM_TARGET_PLAYLIST_ID, targetPlaylistId)
+            }
+        }
+        handleAlarmPlaybackIntent(intent)
+    }
+
+    override fun onUpdateNotification(
+        session: MediaSession,
+        startInForegroundRequired: Boolean,
+    ) {
+        if (!isRunning || !::player.isInitialized || !::mediaSession.isInitialized) {
+            return
+        }
+        if (startInForegroundRequired && !isSessionActiveForNotification()) {
+            Timber.tag(TAG).d("Skipping foreground media notification update: player session inactive")
+            return
+        }
+        try {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (e: Exception) {
+            if (isForegroundServiceStartNotAllowed(e)) {
+                Timber.tag(TAG).w(e, "ForegroundServiceStartNotAllowedException in onUpdateNotification")
+                postTapToResumeNotification()
+            } else {
+                throw e
+            }
+        }
+    }
+
     private fun updateNotification() {
+        if (!isSessionActiveForNotification()) return
         mediaSession.setCustomLayout(
             listOf(
                 CommandButton
@@ -3785,6 +3974,7 @@ class MusicService :
         if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
             updateWidgetUI(player.isPlaying)
             if (player.isPlaying) {
+                cancelTapToResumeNotification()
                 startWidgetUpdates()
             } else {
                 stopWidgetUpdates()
@@ -5081,6 +5271,11 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        if (runningInstance === this) {
+            runningInstance = null
+        }
+        clearListener()
+        cancelTapToResumeNotification()
         stalledBufferJob?.cancel()
         stalledBufferJob = null
         progressPrefetchJob?.cancel()
@@ -5213,7 +5408,11 @@ class MusicService :
         }
         when (intent?.action) {
             MusicWidgetReceiver.ACTION_PLAY_PAUSE -> {
-                if (player.isPlaying) player.pause() else player.play()
+                if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    requestBackgroundSafePlay("widget_intent_play_pause")
+                }
                 updateWidgetUI(player.isPlaying)
             }
             MusicWidgetReceiver.ACTION_LIKE -> {
@@ -5231,11 +5430,65 @@ class MusicService :
                 updateWidgetUI(player.isPlaying)
             }
             ACTION_START_ALARM_PLAYBACK -> {
-                handleAlarmPlaybackIntent(intent)
+                val label = intent.getStringExtra(EXTRA_ALARM_LABEL)
+                    ?.takeIf { it.isNotBlank() } ?: getString(R.string.music_player)
+                if (tryStartForegroundForAlarm(label)) {
+                    handleAlarmPlaybackIntent(intent)
+                }
             }
         }
 
-        return super.onStartCommand(intent, flags, startId)
+        return try {
+            super.onStartCommand(intent, flags, startId)
+        } catch (e: Exception) {
+            if (isForegroundServiceStartNotAllowed(e)) {
+                Timber.tag(TAG).w(e, "ForegroundServiceStartNotAllowedException in onStartCommand")
+                postTapToResumeNotification()
+                START_NOT_STICKY
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun tryStartForegroundForAlarm(label: String): Boolean {
+        ensureMediaNotificationChannel()
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(label)
+            .setContentText(getString(R.string.music_player))
+            .setSmallIcon(R.drawable.mochy_notification)
+            .setContentIntent(pending)
+            .setOngoing(true)
+            .build()
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                } else {
+                    0
+                },
+            )
+            true
+        } catch (e: Exception) {
+            if (isForegroundServiceStartNotAllowed(e)) {
+                Timber.tag(TAG).w(e, "ForegroundServiceStartNotAllowedException starting alarm playback foreground service")
+                postTapToResumeNotification()
+                false
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun handleAlarmPlaybackIntent(intent: Intent) {
@@ -6530,6 +6783,8 @@ class MusicService :
         const val SHUFFLE_ACTION = "__shuffle__"
 
         const val ACTION_START_ALARM_PLAYBACK = "com.mochyy.mochymusic.action.START_ALARM_PLAYBACK"
+        const val EXTRA_RESUME_PLAYBACK = "com.mochyy.mochymusic.extra.RESUME_PLAYBACK"
+        const val EXTRA_START_ALARM_PLAYBACK = "com.mochyy.mochymusic.extra.START_ALARM_PLAYBACK"
         const val EXTRA_ALARM_LABEL = "asl_alarm_label"
         const val EXTRA_ALARM_FADE_IN_SECONDS = "asl_alarm_fade_in"
         const val EXTRA_ALARM_TARGET_SONG_ID = "asl_alarm_target_song_id"
@@ -6538,6 +6793,7 @@ class MusicService :
         const val CHANNEL_ID = "music_channel_01"
         const val ERROR_CHANNEL_ID = "playback_errors_01"
         const val ERROR_NOTIFICATION_ID = 889
+        const val RESUME_NOTIFICATION_ID = 890
         const val NOTIFICATION_ID = 888
         const val ERROR_CODE_NO_STREAM = 1000001
         const val CHUNK_LENGTH = 512 * 1024L
@@ -6587,6 +6843,81 @@ class MusicService :
         @Volatile
         var isRunning = false
             private set
+
+        @Volatile
+        private var runningInstance: MusicService? = null
+
+        /**
+         * Refreshes home-screen widgets directly in-process when the service is already running,
+         * avoiding illegal background `startForegroundService()` / `startService()` calls from
+         * [android.appwidget.AppWidgetProvider.onUpdate].
+         */
+        fun requestWidgetRefresh() {
+            val service = runningInstance ?: return
+            if (!isRunning || !service::player.isInitialized) return
+            service.scope.launch {
+                runCatching { service.updateWidgetUI(service.player.isPlaying) }
+            }
+        }
+
+        /**
+         * Posts a normal (non-foreground) notification with a "Tap to resume" action when
+         * Android blocks starting a foreground service from the background.
+         */
+        fun postTapToResumeNotification(context: Context, title: String? = null) {
+            val appContext = context.applicationContext
+            val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!canNotify) return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = appContext.getSystemService(NotificationManager::class.java)
+                if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
+                    nm?.createNotificationChannel(
+                        NotificationChannel(
+                            CHANNEL_ID,
+                            appContext.getString(R.string.music_player),
+                            NotificationManager.IMPORTANCE_LOW,
+                        ),
+                    )
+                }
+            }
+
+            val resumeIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_RESUME_PLAYBACK, true)
+            }
+            val resumePendingIntent = PendingIntent.getActivity(
+                appContext,
+                RESUME_NOTIFICATION_ID,
+                resumeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val contentTitle = title?.takeIf { it.isNotBlank() }
+                ?: appContext.getString(R.string.music_player)
+            val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.mochy_notification)
+                .setContentTitle(contentTitle)
+                .setContentText(appContext.getString(R.string.notification_tap_to_resume))
+                .setContentIntent(resumePendingIntent)
+                .addAction(
+                    R.drawable.play,
+                    appContext.getString(R.string.notification_resume_action),
+                    resumePendingIntent,
+                )
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+
+            runCatching {
+                NotificationManagerCompat.from(appContext).notify(RESUME_NOTIFICATION_ID, notification)
+            }.onFailure { err ->
+                Timber.tag(TAG).w(err, "Failed to post non-foreground Tap to resume notification")
+            }
+        }
     }
 }
 

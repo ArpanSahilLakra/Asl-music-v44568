@@ -40,6 +40,15 @@ class MusicAlarmReceiver : BroadcastReceiver() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MusicAlarmScheduler.EXTRA_ALARM_ID, alarmId)
             putExtra(MusicAlarmScheduler.EXTRA_FADE_IN_SECONDS, fadeSeconds)
+            putExtra(MusicService.EXTRA_START_ALARM_PLAYBACK, true)
+            putExtra(MusicService.EXTRA_ALARM_LABEL, label)
+            putExtra(MusicService.EXTRA_ALARM_FADE_IN_SECONDS, fadeSeconds)
+            if (!targetSongId.isNullOrBlank()) {
+                putExtra(MusicService.EXTRA_ALARM_TARGET_SONG_ID, targetSongId)
+            }
+            if (!targetPlaylistId.isNullOrBlank()) {
+                putExtra(MusicService.EXTRA_ALARM_TARGET_PLAYLIST_ID, targetPlaylistId)
+            }
         }
         val contentIntent = PendingIntent.getActivity(
             appContext,
@@ -48,25 +57,34 @@ class MusicAlarmReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.music_note)
-            .setContentTitle(label)
-            .setContentText("Playing your morning mix (${fadeSeconds}s gentle fade-in)")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setAutoCancel(true)
-            .setContentIntent(contentIntent)
-            .build()
+        fun postAlarmNotification(contentText: String) {
+            val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!canNotify) return
 
-        val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (canNotify) {
+            val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.music_note)
+                .setContentTitle(label)
+                .setContentText(contentText)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent)
+                .addAction(
+                    R.drawable.play,
+                    appContext.getString(R.string.notification_alarm_play_action),
+                    contentIntent,
+                )
+                .build()
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_BASE_ID + alarmId.toInt(), notification)
         }
 
+        postAlarmNotification(
+            appContext.getString(R.string.notification_alarm_playing_text, fadeSeconds),
+        )
+
         if (!com.mochyy.mochymusic.remote.RemoteConfigRepository.isBannedFast(appContext)) {
-            // Start MusicService properly as a mediaPlayback foreground service so audio plays even when killed.
             val serviceIntent = Intent(appContext, MusicService::class.java).apply {
                 action = MusicService.ACTION_START_ALARM_PLAYBACK
                 putExtra(MusicService.EXTRA_ALARM_LABEL, label)
@@ -81,7 +99,18 @@ class MusicAlarmReceiver : BroadcastReceiver() {
             try {
                 ContextCompat.startForegroundService(appContext, serviceIntent)
             } catch (e: Exception) {
-                Timber.e(e, "Failed to start MusicService foreground service for alarm %d", alarmId)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is android.app.ForegroundServiceStartNotAllowedException
+                ) {
+                    Timber.w(
+                        e,
+                        "ForegroundServiceStartNotAllowedException for alarm %d; requiring user tap on alarm notification",
+                        alarmId,
+                    )
+                    postAlarmNotification(appContext.getString(R.string.notification_alarm_tap_to_play))
+                } else {
+                    Timber.e(e, "Failed to start MusicService foreground service for alarm %d", alarmId)
+                }
             }
         }
 

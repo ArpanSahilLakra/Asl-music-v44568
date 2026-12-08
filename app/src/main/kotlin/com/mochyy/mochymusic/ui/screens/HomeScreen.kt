@@ -1452,6 +1452,9 @@ fun HomeScreen(
                             navController = navController,
                         )
                     }
+                    item(key = "share_asl_beats_home_card", contentType = "share_app_card") {
+                        com.mochyy.mochymusic.remote.ShareAslBeatsHomeCard()
+                    }
                     item(key = "admob_home_banner", contentType = "ad_banner") {
                         com.mochyy.mochymusic.ui.component.AdMobBanner()
                     }

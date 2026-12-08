@@ -91,7 +91,15 @@ data class RemoteAppConfig(
     @SerialName("latest_version_name") val latestVersionName: String = "",
     @SerialName("changelog") val changelog: String = "",
     @SerialName("download_url") val downloadUrl: String = "",
-)
+    @SerialName("share_url") val shareUrl: String = DEFAULT_SHARE_URL,
+    @SerialName("share_message") val shareMessage: String = DEFAULT_SHARE_MESSAGE,
+) {
+    companion object {
+        const val DEFAULT_SHARE_URL = "https://arpansahillakra.github.io/"
+        const val DEFAULT_SHARE_MESSAGE = "Try ASL Beats, a free music app!"
+        const val MAX_SHARE_MESSAGE_LENGTH = 200
+    }
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -463,6 +471,18 @@ fun safeExternalUriOrNull(rawUrl: String?): Uri? {
     if (scheme != "https" && scheme != "http") return null
     if (uri.host.isNullOrBlank()) return null
     return uri
+}
+
+/**
+ * Validates that [rawUrl] is a well-formed https URL with a non-empty host.
+ */
+fun safeHttpsUrlOrNull(rawUrl: String?): String? {
+    val trimmed = rawUrl?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
+    if (uri.host.isNullOrBlank()) return null
+    return trimmed
 }
 
 fun parseIsoInstantOrNull(raw: String?): Instant? {

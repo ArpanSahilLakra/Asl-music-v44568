@@ -13,20 +13,10 @@ class TurntableWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
+        appWidgetIds: IntArray,
     ) {
-
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_TURNTABLE_WIDGET
-            }
-            try {
-                context.startService(intent)
-            } catch (e: Exception) {
-
-            }
-        }
-
+        // Never start MusicService from background widget refreshes.
+        MusicService.requestWidgetRefresh()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -37,20 +27,17 @@ class TurntableWidgetReceiver : AppWidgetProvider() {
                 if (com.mochyy.mochymusic.remote.RemoteConfigRepository.isBannedFast(context)) {
                     return
                 }
-                val serviceIntent = Intent(context, MusicService::class.java).apply {
-                    action = when (intent.action) {
-                        ACTION_TURNTABLE_PLAY_PAUSE -> MusicWidgetReceiver.ACTION_PLAY_PAUSE
-                        ACTION_TURNTABLE_NEXT -> MusicWidgetReceiver.ACTION_NEXT
-                        ACTION_TURNTABLE_PREVIOUS -> MusicWidgetReceiver.ACTION_PREVIOUS
-                        else -> intent.action
-                    }
-                    putExtras(intent)
+                val mappedAction = when (intent.action) {
+                    ACTION_TURNTABLE_PLAY_PAUSE -> MusicWidgetReceiver.ACTION_PLAY_PAUSE
+                    ACTION_TURNTABLE_NEXT -> MusicWidgetReceiver.ACTION_NEXT
+                    ACTION_TURNTABLE_PREVIOUS -> MusicWidgetReceiver.ACTION_PREVIOUS
+                    else -> return
                 }
-                try {
-                    androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
-                } catch (e: Exception) {
-
-                }
+                val pendingResult = goAsync()
+                WidgetPlaybackController.dispatch(context, pendingResult, mappedAction)
+            }
+            ACTION_UPDATE_TURNTABLE_WIDGET -> {
+                MusicService.requestWidgetRefresh()
             }
         }
     }

@@ -77,6 +77,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.permissions.AppPermissionHelper
+import com.mochyy.mochymusic.permissions.FirstRunSetupOverlay
 import com.mochyy.mochymusic.core.updater.canInstallPackages
 import com.mochyy.mochymusic.core.updater.clearDownloadedApks
 import com.mochyy.mochymusic.core.updater.createInstallApkIntent
@@ -135,6 +137,13 @@ fun RemoteControlOverlayHost(
     val isPlaying by repository.isPlaying.collectAsState()
     val interstitialStateLoaded by repository.interstitialStateLoaded.collectAsState()
     var activeInterstitialAd by remember { mutableStateOf<RemoteCustomAd?>(null) }
+    var setupDismissedThisSession by remember { mutableStateOf(false) }
+    val firstRunSetupCompleted by androidx.compose.runtime.produceState<Boolean?>(
+        initialValue = null,
+        context,
+    ) {
+        AppPermissionHelper.firstRunSetupCompletedFlow(context).collect { value = it }
+    }
 
     // In-app update download & installer state (kept at host root so ActivityResult callbacks survive dialog dismissal)
     var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
@@ -400,6 +409,19 @@ fun RemoteControlOverlayHost(
         PrivacyNoticeDialog(
             onAgree = { repository.acceptPrivacyNotice() },
             onOpenPrivacyPolicy = { openExternalUrlSafely(context, SupabaseConfig.PRIVACY_POLICY_URL) },
+        )
+        return
+    }
+
+    // Priority 4.5: First-run Permissions Setup (shown once, strictly after Privacy Notice is accepted)
+    if (privacyConsentLoaded && privacyConsentAccepted && firstRunSetupCompleted == false && !setupDismissedThisSession) {
+        FirstRunSetupOverlay(
+            onFinished = {
+                setupDismissedThisSession = true
+                coroutineScope.launch {
+                    AppPermissionHelper.markFirstRunSetupCompleted(context)
+                }
+            },
         )
         return
     }

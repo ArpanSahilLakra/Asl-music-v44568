@@ -494,6 +494,20 @@ fun PlayerActionMenu(
                     },
                 )
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                MenuRow(
+                    icon = R.drawable.share,
+                    title = androidx.compose.ui.res.stringResource(R.string.share_asl_beats),
+                    onClick = {
+                        onDismiss()
+                        com.mochyy.mochymusic.remote.shareAslBeatsApp(
+                            context,
+                            remoteSnapshot.appConfig,
+                        )
+                    },
+                )
+
                 ModuleMenuRows(currentMetadata, onDismiss, onOpenRoute, onCustomise = { showSkinCustomise = true })
             }
     }

@@ -1573,6 +1573,31 @@ class MainActivity : ComponentActivity() {
             navController.navigate(com.mochyy.mochymusic.ui.screens.settings.tvlink.TvLinkRoute)
             return
         }
+        if (intent.getBooleanExtra(MusicService.EXTRA_RESUME_PLAYBACK, false)) {
+            intent.removeExtra(MusicService.EXTRA_RESUME_PLAYBACK)
+            lifecycle.coroutineScope.launch {
+                val service = awaitBoundMusicServiceInForeground() ?: return@launch
+                service.resumePlaybackFromForeground()
+            }
+            return
+        }
+        if (intent.getBooleanExtra(MusicService.EXTRA_START_ALARM_PLAYBACK, false)) {
+            intent.removeExtra(MusicService.EXTRA_START_ALARM_PLAYBACK)
+            val label = intent.getStringExtra(MusicService.EXTRA_ALARM_LABEL)
+            val fadeSeconds = intent.getIntExtra(MusicService.EXTRA_ALARM_FADE_IN_SECONDS, 20)
+            val targetSongId = intent.getStringExtra(MusicService.EXTRA_ALARM_TARGET_SONG_ID)
+            val targetPlaylistId = intent.getStringExtra(MusicService.EXTRA_ALARM_TARGET_PLAYLIST_ID)
+            lifecycle.coroutineScope.launch {
+                val service = awaitBoundMusicServiceInForeground() ?: return@launch
+                service.startAlarmPlaybackFromForeground(
+                    label = label,
+                    fadeSeconds = fadeSeconds,
+                    targetSongId = targetSongId,
+                    targetPlaylistId = targetPlaylistId,
+                )
+            }
+            return
+        }
         if (importSharedAudio(intent)) return
         val extraText = intent.extras?.getString(Intent.EXTRA_TEXT)
         val extractedUri = extraText?.let { text ->
@@ -1645,6 +1670,9 @@ class MainActivity : ComponentActivity() {
                         YouTube.queue(null, playlistId).onSuccess { queue ->
                             val firstItem = queue.firstOrNull()
                             withContext(Dispatchers.Main) {
+                                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                                    return@withContext
+                                }
                                 playerConnection?.playQueue(
                                     YouTubeQueue(
                                         WatchEndpoint(videoId = firstItem?.id, playlistId = playlistId),
@@ -1659,6 +1687,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private suspend fun awaitBoundMusicServiceInForeground(): MusicService? {
+        repeat(20) {
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                return null
+            }
+            val service = playerConnection?.service
+            if (service != null && service.isPlayerReady.value) {
+                return service
+            }
+            kotlinx.coroutines.delay(150L)
+        }
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            return null
+        }
+        return playerConnection?.service
     }
 
     private fun playSongByVideoId(videoId: String, playlistId: String? = null, isRetry: Boolean = false) {
@@ -1684,6 +1729,9 @@ class MainActivity : ComponentActivity() {
         lifecycle.coroutineScope.launch(Dispatchers.IO) {
             YouTube.queue(listOf(videoId), playlistId).onSuccess { queue ->
                 withContext(Dispatchers.Main) {
+                    if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        return@withContext
+                    }
                     playerConnection?.playQueue(
                         YouTubeQueue(
                             WatchEndpoint(videoId = queue.firstOrNull()?.id, playlistId = playlistId),

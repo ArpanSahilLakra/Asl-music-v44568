@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -55,6 +56,7 @@ import androidx.navigation.NavController
 import com.mochyy.mochymusic.LocalPlayerAwareWindowInsets
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.permissions.AppPermissionHelper
+import com.mochyy.mochymusic.permissions.FirstRunSetupOverlay
 import com.mochyy.mochymusic.permissions.rememberAppPermissionRequester
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,12 +69,15 @@ fun PermissionsSettingsScreen(
 
     var notificationsAllowed by remember { mutableStateOf(AppPermissionHelper.isNotificationsGranted(context)) }
     var audioLibraryAllowed by remember { mutableStateOf(AppPermissionHelper.isAudioLibraryGranted(context)) }
+    var batteryUnrestricted by remember { mutableStateOf(AppPermissionHelper.isBatteryUnrestricted(context)) }
     var microphoneAllowed by remember { mutableStateOf(AppPermissionHelper.isMicrophoneGranted(context)) }
     var exactAlarmsAllowed by remember { mutableStateOf(AppPermissionHelper.isExactAlarmGranted(context)) }
+    var showGuidedSetup by remember { mutableStateOf(false) }
 
     fun refreshAll() {
         notificationsAllowed = AppPermissionHelper.isNotificationsGranted(context)
         audioLibraryAllowed = AppPermissionHelper.isAudioLibraryGranted(context)
+        batteryUnrestricted = AppPermissionHelper.isBatteryUnrestricted(context)
         microphoneAllowed = AppPermissionHelper.isMicrophoneGranted(context)
         exactAlarmsAllowed = AppPermissionHelper.isExactAlarmGranted(context)
     }
@@ -87,26 +92,31 @@ fun PermissionsSettingsScreen(
 
     val notificationsRequester = rememberAppPermissionRequester(
         permission = Manifest.permission.POST_NOTIFICATIONS,
-        title = "Allow Notifications",
-        rationale = "ASL Beats uses notifications for offline download progress and scheduled music alarms. Media playback controls always work even without this permission.",
+        title = stringResource(R.string.setup_notifications_title),
+        rationale = stringResource(R.string.setup_notifications_reason),
     ) { refreshAll() }
 
     val audioLibraryRequester = rememberAppPermissionRequester(
         permission = AppPermissionHelper.audioLibraryPermission(),
-        title = "Allow Music & Audio Files",
-        rationale = "ASL Beats needs access to your device's audio files to scan and play your local music library.",
+        title = stringResource(R.string.setup_music_files_title),
+        rationale = stringResource(R.string.setup_music_files_reason),
     ) { refreshAll() }
 
     val microphoneRequester = rememberAppPermissionRequester(
         permission = Manifest.permission.RECORD_AUDIO,
-        title = "Allow Microphone Access",
-        rationale = "ASL Beats only uses the microphone when you tap the mic for AI DJ voice commands or Hum Search.",
+        title = stringResource(R.string.setup_later_mic_title),
+        rationale = stringResource(R.string.setup_later_mic_reason),
     ) { refreshAll() }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Permissions", fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Text(
+                        text = stringResource(R.string.settings_permissions_and_setup),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(
                         onClick = { navController.navigateUp() },
@@ -114,7 +124,7 @@ fun PermissionsSettingsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.back),
                         )
                     }
                 },
@@ -131,21 +141,61 @@ fun PermissionsSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "ASL Beats only asks for permissions when you use the feature that needs them. Streaming, media controls, equalizer, and offline downloads into app storage work with minimal access.",
+                text = stringResource(R.string.permissions_screen_intro),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            // Guided setup launcher card
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("permissions_run_setup_card"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.permissions_setup_guide_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            text = stringResource(R.string.permissions_setup_guide_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        )
+                    }
+                    Button(
+                        onClick = { showGuidedSetup = true },
+                        modifier = Modifier.testTag("permissions_run_setup_button"),
+                    ) {
+                        Text(stringResource(R.string.permissions_setup_guide_button))
+                    }
+                }
+            }
+
             PermissionStatusCard(
                 iconRes = R.drawable.notification,
-                title = "Notifications",
+                title = stringResource(R.string.setup_notifications_title),
                 description = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    "Shows offline download progress and music alarm alerts. Playback notifications remain available even if turned off."
+                    stringResource(R.string.setup_notifications_reason)
                 } else {
-                    "Allowed automatically on Android 12 and earlier."
+                    stringResource(R.string.permissions_notifications_legacy_desc)
                 },
                 allowed = notificationsAllowed,
-                actionLabel = if (notificationsAllowed) "Manage" else "Allow",
+                actionLabel = stringResource(if (notificationsAllowed) R.string.permissions_manage else R.string.setup_allow),
                 testTag = "permission_item_notifications",
                 onAction = {
                     if (notificationsAllowed) {
@@ -158,10 +208,10 @@ fun PermissionsSettingsScreen(
 
             PermissionStatusCard(
                 iconRes = R.drawable.library_music,
-                title = "Music & audio files",
-                description = "Lets ASL Beats scan and play audio tracks stored on your device in Local Library.",
+                title = stringResource(R.string.setup_music_files_title),
+                description = stringResource(R.string.setup_music_files_reason),
                 allowed = audioLibraryAllowed,
-                actionLabel = if (audioLibraryAllowed) "Manage" else "Allow",
+                actionLabel = stringResource(if (audioLibraryAllowed) R.string.permissions_manage else R.string.setup_allow),
                 testTag = "permission_item_audio",
                 onAction = {
                     if (audioLibraryAllowed) {
@@ -172,12 +222,113 @@ fun PermissionsSettingsScreen(
                 },
             )
 
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("permission_item_battery"),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_battery_unrestricted),
+                            contentDescription = stringResource(R.string.setup_battery_title),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.setup_battery_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (batteryUnrestricted) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (batteryUnrestricted) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                    contentDescription = stringResource(
+                                        if (batteryUnrestricted) R.string.permissions_status_allowed else R.string.permissions_status_restricted,
+                                    ),
+                                    tint = if (batteryUnrestricted) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (batteryUnrestricted) R.string.permissions_status_allowed else R.string.permissions_status_restricted,
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (batteryUnrestricted) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.setup_battery_reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        if (batteryUnrestricted) {
+                            OutlinedButton(
+                                onClick = { AppPermissionHelper.openBatteryOptimizationSettings(context) },
+                                modifier = Modifier.testTag("permission_item_battery_action"),
+                            ) {
+                                Text(stringResource(R.string.permissions_manage))
+                            }
+                        } else {
+                            Button(
+                                onClick = { AppPermissionHelper.openBatteryOptimizationSettings(context) },
+                                modifier = Modifier.testTag("permission_item_battery_action"),
+                            ) {
+                                Text(stringResource(R.string.setup_open_settings))
+                            }
+                        }
+                    }
+                }
+            }
+
             PermissionStatusCard(
                 iconRes = R.drawable.mic,
-                title = "Microphone",
-                description = "Used only when you tap the mic for AI DJ voice requests or Hum Search. Audio visualizer does not need microphone access.",
+                title = stringResource(R.string.setup_later_mic_title),
+                description = stringResource(R.string.setup_later_mic_reason),
                 allowed = microphoneAllowed,
-                actionLabel = if (microphoneAllowed) "Manage" else "Allow",
+                actionLabel = stringResource(if (microphoneAllowed) R.string.permissions_manage else R.string.setup_allow),
                 testTag = "permission_item_microphone",
                 onAction = {
                     if (microphoneAllowed) {
@@ -190,16 +341,26 @@ fun PermissionsSettingsScreen(
 
             PermissionStatusCard(
                 iconRes = R.drawable.timer,
-                title = "Alarms & reminders",
-                description = "Lets Music Alarms wake you with music at the exact minute instead of a few minutes late.",
+                title = stringResource(R.string.setup_later_alarms_title),
+                description = stringResource(R.string.setup_later_alarms_reason),
                 allowed = exactAlarmsAllowed,
-                actionLabel = if (exactAlarmsAllowed) "Manage" else "Open Settings",
+                actionLabel = stringResource(if (exactAlarmsAllowed) R.string.permissions_manage else R.string.setup_open_settings),
                 testTag = "permission_item_exact_alarms",
                 onAction = { AppPermissionHelper.openExactAlarmSettings(context) },
             )
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showGuidedSetup) {
+        FirstRunSetupOverlay(
+            reopenedFromSettings = true,
+            onFinished = {
+                showGuidedSetup = false
+                refreshAll()
+            },
+        )
     }
 }
 
