@@ -1493,13 +1493,8 @@ class MusicService :
                             } else if (vibrator.hasAmplitudeControl()) {
                                 vibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
                             }
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()) {
+                        } else if (vibrator.hasAmplitudeControl()) {
                             vibrator.vibrate(VibrationEffect.createOneShot(20, amplitude))
-                        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && isBassKick) {
-                            // Android 7 has no VibrationEffect, so it gets a plain buzz on the kick only.
-                            // Newer phones without amplitude control stay silent, as they always have.
-                            @Suppress("DEPRECATION")
-                            vibrator.vibrate(20)
                         }
                     }
                 } catch (e: Exception) {
@@ -1600,25 +1595,18 @@ class MusicService :
     }
 
     private fun setupAudioFocusRequest() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }
-                .setAcceptsDelayedFocusGain(true)
-                .build()
-        } else {
-            @Suppress("DEPRECATION")
-            legacyFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener { focusChange ->
                 handleAudioFocusChange(focusChange)
             }
-        }
+            .setAcceptsDelayedFocusGain(true)
+            .build()
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
@@ -1697,17 +1685,8 @@ class MusicService :
         if (mixWithOtherApps) return true
         if (hasAudioFocus) return true
 
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = audioFocusRequest ?: return false
-            audioManager.requestAudioFocus(request)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                legacyFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
+        val request = audioFocusRequest ?: return false
+        val result = audioManager.requestAudioFocus(request)
         hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         // granted straight back after a duck: no GAIN callback follows, and the player stayed
         // at a fifth of its volume for good
@@ -1721,12 +1700,7 @@ class MusicService :
     private fun abandonAudioFocus() {
         // let go even after a short loss, or the request stays queued and android hands focus back later
         if (!::audioManager.isInitialized) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            legacyFocusListener?.let { audioManager.abandonAudioFocus(it) }
-        }
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         hasAudioFocus = false
     }
 
@@ -1830,8 +1804,20 @@ class MusicService :
             getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         }
         val conserveData = (cm?.isActiveNetworkMetered == true) || com.mochyy.mochymusic.utils.DataSaver.isActive(this)
-        val minBufferMs = if (conserveData) 15_000 else 18_000
-        val maxBufferMs = if (conserveData) 25_000 else 50_000
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            com.mochyy.mochymusic.core.device.isLowEndDevice(this)
+        val minBufferMs = when {
+            liteMode -> 10_000
+            conserveData -> 15_000
+            else -> 18_000
+        }
+        val maxBufferMs = when {
+            liteMode && conserveData -> 20_000
+            liteMode -> 30_000
+            conserveData -> 25_000
+            else -> 50_000
+        }
+        val backBufferMs = if (liteMode) 5_000 else 10_000
         val bufferForPlaybackMs = 1_200
         val bufferForPlaybackAfterRebufferMs = 2_000
         return androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -1841,7 +1827,7 @@ class MusicService :
                 bufferForPlaybackMs,
                 bufferForPlaybackAfterRebufferMs,
             )
-            .setBackBuffer(10_000, true)
+            .setBackBuffer(backBufferMs, !liteMode)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -2005,16 +1991,14 @@ class MusicService :
     }
 
     private fun ensureMediaNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.music_player),
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        }
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.music_player),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
+        )
     }
 
     private fun isSessionActiveForNotification(): Boolean {
@@ -4747,15 +4731,13 @@ class MusicService :
     private fun notifyPlaybackError(title: String, message: String) {
         runCatching {
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                nm.createNotificationChannel(
-                    android.app.NotificationChannel(
-                        ERROR_CHANNEL_ID,
-                        getString(R.string.playback_error_channel_name),
-                        NotificationManager.IMPORTANCE_DEFAULT,
-                    ),
-                )
-            }
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(
+                    ERROR_CHANNEL_ID,
+                    getString(R.string.playback_error_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
             val notification = NotificationCompat.Builder(this, ERROR_CHANNEL_ID)
                 .setSmallIcon(R.drawable.mochy_notification)
                 .setContentTitle(title)
@@ -5783,7 +5765,12 @@ class MusicService :
         if (!canPrefetchNextTracks() || player.mediaItemCount == 0) return
 
         val isMetered = ::connectivityManager.isInitialized && connectivityManager.isActiveNetworkMetered
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+        // In lite mode, only prefetch on Wi-Fi (unmetered) and only the single next track.
+        if (liteMode && isMetered) return
+
         val aheadCount = when {
+            liteMode -> 1
             isMetered -> 1
             skipBlend -> blendAhead.coerceAtLeast(2)
             else -> 2
@@ -5791,11 +5778,13 @@ class MusicService :
         val upcoming = upcomingIndices(aheadCount)
         val candidateIndices = buildList {
             addAll(upcoming.take(1))
-            if (skipBlend && !isMetered) {
+            if (skipBlend && !isMetered && !liteMode) {
                 val prev = player.previousMediaItemIndex
                 if (prev != C.INDEX_UNSET) add(prev)
             }
-            addAll(upcoming.drop(1))
+            if (!liteMode) {
+                addAll(upcoming.drop(1))
+            }
         }
         val itemsToPrefetch = candidateIndices
             .filter { it != C.INDEX_UNSET && it < player.mediaItemCount }
@@ -5803,7 +5792,7 @@ class MusicService :
             .map { player.getMediaItemAt(it) }
         if (itemsToPrefetch.isEmpty()) return
 
-        val warmBytes = if (isMetered) 256L * 1024L else PrefetchBytes
+        val warmBytes = if (isMetered || liteMode) 256L * 1024L else PrefetchBytes
         val youTubeFirst = skipBlend &&
             sourceModules.order.value.firstOrNull { sourceModules.isUsable(it) } == com.mochyy.mochymusic.modules.SourceModules.YouTubeId
 
@@ -6871,17 +6860,15 @@ class MusicService :
                 PackageManager.PERMISSION_GRANTED
             if (!canNotify) return
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = appContext.getSystemService(NotificationManager::class.java)
-                if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
-                    nm?.createNotificationChannel(
-                        NotificationChannel(
-                            CHANNEL_ID,
-                            appContext.getString(R.string.music_player),
-                            NotificationManager.IMPORTANCE_LOW,
-                        ),
-                    )
-                }
+            val nm = appContext.getSystemService(NotificationManager::class.java)
+            if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
+                nm?.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        appContext.getString(R.string.music_player),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ),
+                )
             }
 
             val resumeIntent = Intent(appContext, MainActivity::class.java).apply {

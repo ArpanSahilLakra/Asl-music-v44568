@@ -26,7 +26,10 @@ fun Modifier.homeSharedElement(
     cornerRadius: Dp = HomeCardCornerRadius,
     coverUrl: String? = null,
 ): Modifier {
-    if (key == null) return this
+    if (key == null ||
+        com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) return this
     // playlists and albums open the same way now: the page grows out of the card
     if (key.startsWith("playlist-") || key.startsWith("album-")) return containerTransformSource(key, cornerRadius, coverUrl)
     val sharedTransitionScope = LocalSharedTransitionScope.current ?: return this

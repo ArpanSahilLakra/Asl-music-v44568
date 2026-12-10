@@ -471,10 +471,12 @@ fun SearchField(
 
     // The search page stays composed beneath the player. Once the player starts opening, a
     // focused field there can leave Android's text-selection handle floating above the player.
-    // Clear only this field's focus, not focus in the player's own sheets (e.g. a lyrics editor).
+    // Guard against tiny IME resize jitter on Android 9/10 by requiring genuine player expansion.
     LaunchedEffect(playerSheet, focusManager) {
         val sheet = playerSheet ?: return@LaunchedEffect
-        snapshotFlow { sheet.progress > 0.001f }.collect { playerOpening ->
+        snapshotFlow {
+            sheet.isExpandedOrExpanding || sheet.progress > 0.08f
+        }.collect { playerOpening ->
             if (playerOpening && fieldHasFocus) focusManager.clearFocus()
         }
     }
@@ -484,9 +486,9 @@ fun SearchField(
             .fillMaxWidth()
             .height(SearchFieldHeight)
             .clip(RoundedCornerShape(50))
-            .background(if (focused) SearchColors.FieldFocused else SearchColors.Field)
+            .background(if (focused || fieldHasFocus) SearchColors.FieldFocused else SearchColors.Field)
             .then(
-                if (readOnlyClick != null) {
+                if (!enabled && readOnlyClick != null) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = RemoteFocus,
@@ -503,7 +505,12 @@ fun SearchField(
             leading()
             Spacer(modifier = Modifier.width(10.dp))
         }
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(SearchFieldHeight),
+            contentAlignment = Alignment.CenterStart,
+        ) {
             if (value.text.isEmpty()) {
                 Text(
                     text = placeholder,
@@ -524,8 +531,16 @@ fun SearchField(
                     cursorBrush = SolidColor(SearchColors.Primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch(value.text) }),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            innerTextField()
+                        }
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .then(
                             if (focusRequester != null) {
                                 Modifier.focusRequester(focusRequester)

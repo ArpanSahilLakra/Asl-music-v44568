@@ -115,6 +115,7 @@ internal fun rememberCanAutoPlayAdVideo(): Boolean {
         onDispose { runCatching { cm.unregisterNetworkCallback(callback) } }
     }
 
+    if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled) return false
     return isOnWifi || (!dataSaverEnabled && !systemDataSaver)
 }
 
@@ -280,6 +281,14 @@ fun CustomVideoAd(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> isResumed = true
                 Lifecycle.Event.ON_PAUSE -> isResumed = false
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    focusHolder.abandon()
+                    runCatching {
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.stop()
+                    }
+                }
                 else -> Unit
             }
         }

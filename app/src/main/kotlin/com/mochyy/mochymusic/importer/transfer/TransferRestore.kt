@@ -122,11 +122,7 @@ object TransferRestore {
     }
 
     private fun isMainProcess(context: Context): Boolean {
-        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Application.getProcessName()
-        } else {
-            runCatching { File("/proc/self/cmdline").readText().substringBefore('\u0000').trim() }.getOrNull()
-        }
+        val name = Application.getProcessName()
         return name.isNullOrEmpty() || name == context.packageName
     }
 }

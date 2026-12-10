@@ -286,11 +286,7 @@ object Realme15DeviceCapabilityManager {
             isRealme15Rmx5106 = isRmx5106,
             androidSdkInt = Build.VERSION.SDK_INT,
             androidRelease = Build.VERSION.RELEASE.orEmpty().ifBlank { "15" },
-            securityPatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Build.VERSION.SECURITY_PATCH.orEmpty()
-            } else {
-                ""
-            },
+            securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty(),
             buildDisplay = displayBuild,
             detectedRealmeUiLabel = detectRealmeUiLabel(isRealme, Build.VERSION.SDK_INT, displayBuild),
             totalPhysicalRamBytes = totalRamBytes,
@@ -329,8 +325,9 @@ object Realme15DeviceCapabilityManager {
         val severeThermal = snapshot.thermalSeverity == ThermalSeverity.SEVERE
         val batteryOrLowMem = snapshot.isBatterySaverActive || snapshot.isLowMemory || !appVisible
 
+        val liteModeActive = LiteMode.isEnabled
         val effectiveMode = when {
-            severeThermal || batteryOrLowMem -> AdaptivePerformanceMode.BATTERY_SAVER
+            liteModeActive || severeThermal || batteryOrLowMem -> AdaptivePerformanceMode.BATTERY_SAVER
             thermalPressure && mode == AdaptivePerformanceMode.HIGH_VISUAL_QUALITY -> AdaptivePerformanceMode.BALANCED
             mode != AdaptivePerformanceMode.AUTO -> mode
             snapshot.thermalSeverity == ThermalSeverity.LIGHT -> AdaptivePerformanceMode.BALANCED
@@ -344,7 +341,8 @@ object Realme15DeviceCapabilityManager {
         }
 
         val coilCachePercent = when {
-            snapshot.isLowMemory || effectiveMode == AdaptivePerformanceMode.BATTERY_SAVER -> 0.12
+            snapshot.isLowMemory -> 0.12
+            liteModeActive || effectiveMode == AdaptivePerformanceMode.BATTERY_SAVER -> 0.15
             snapshot.ramTier == PhysicalRamTier.RAM_12GB_PLUS -> 0.22
             snapshot.ramTier == PhysicalRamTier.RAM_8GB -> 0.18
             else -> 0.15

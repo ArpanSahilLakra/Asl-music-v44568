@@ -31,8 +31,11 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -248,14 +251,18 @@ fun TextFieldDialog(
     autoDismiss: Boolean = true,
     extraContent: (@Composable () -> Unit)? = null,
 ) {
-    val legacyFieldState = remember { mutableStateOf(initialTextFieldValue) }
+    val legacyFieldState = rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(initialTextFieldValue)
+    }
 
     val focusRequester = remember { FocusRequester() }
+    var didRequestFocus by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (autoFocus) {
+    LaunchedEffect(autoFocus) {
+        if (autoFocus && !didRequestFocus) {
+            didRequestFocus = true
             delay(300)
-            focusRequester.requestFocus()
+            runCatching { focusRequester.requestFocus() }
         }
     }
 

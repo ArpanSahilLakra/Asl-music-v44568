@@ -101,6 +101,7 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.applecanvas.AppleMusicCanvasProvider
@@ -919,13 +920,18 @@ private fun HeroMedia(
     heroScrollProgressProvider: () -> Float,
 ) {
     val context = LocalContext.current
-    val canvasEnabled by rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
+    val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+    val canvasPref by rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
+    val canvasEnabled = canvasPref && !liteMode
     val canvasWifiOnly by rememberPreference(CanvasWifiOnlyKey, defaultValue = true)
     var canvasArtwork by remember(item.mediaId) { mutableStateOf<CanvasArtwork?>(null) }
 
     LaunchedEffect(item.mediaId, canvasEnabled, canvasWifiOnly) {
         val id = item.mediaId ?: return@LaunchedEffect
-        if (!canvasEnabled) return@LaunchedEffect
+        if (!canvasEnabled) {
+            canvasArtwork = null
+            return@LaunchedEffect
+        }
 
         val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
         if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
@@ -958,10 +964,19 @@ private fun HeroMedia(
     // video stops as soon as it does, so the scroll's blur is working from a still frame
     val heroAtRest by remember { derivedStateOf { heroScrollProgressProvider() < HeroStillFrom } }
 
-    val imageRequest = remember(item.thumbnailUrl, context) {
+    val imageRequest = remember(item.thumbnailUrl, context, liteMode) {
+        val targetPx = if (liteMode) 640 else 1200
         ImageRequest.Builder(context)
-            .data(item.thumbnailUrl?.resize(1200, 1200))
-            .crossfade(300)
+            .data(item.thumbnailUrl?.resize(targetPx, targetPx))
+            .size(targetPx, targetPx)
+            .apply {
+                if (liteMode) {
+                    bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                    crossfade(80)
+                } else {
+                    crossfade(300)
+                }
+            }
             .build()
     }
     val mediaLayer = rememberGraphicsLayer()

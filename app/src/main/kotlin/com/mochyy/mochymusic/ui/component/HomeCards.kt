@@ -50,6 +50,8 @@ import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.GridItemSize
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
 import coil3.compose.AsyncImage
+import coil3.request.bitmapConfig
+import coil3.request.crossfade
 
 // spacing and type straight from the Figma home frames (13:11 / 14:212)
 val HomeContentInset = 36.dp
@@ -340,8 +342,29 @@ fun HomeVideoCard(
             .clip(shape)
             .background(BoneColor),
     ) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+        val videoThumbModel = remember(videoId, fallbackThumbnailUrl, useFallback, liteMode, context) {
+            val url = if (useFallback) {
+                fallbackThumbnailUrl
+            } else if (liteMode) {
+                "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
+            } else {
+                "https://i.ytimg.com/vi/$videoId/hq720.jpg"
+            }
+            if (liteMode) {
+                coil3.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .size(360, 280)
+                    .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                    .crossfade(80)
+                    .build()
+            } else {
+                url
+            }
+        }
         AsyncImage(
-            model = if (useFallback) fallbackThumbnailUrl else "https://i.ytimg.com/vi/$videoId/hq720.jpg",
+            model = videoThumbModel,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             onError = { if (!useFallback) useFallback = true },

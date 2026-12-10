@@ -33,7 +33,9 @@ internal class DensityConfiguration(
     }
 
     private fun updateDensityDpi(config: Configuration, resources: Resources) {
+        if (originalDensityDpi <= 0) return
         val newDensityDpi = (originalDensityDpi * densityScale).roundToInt()
+        if (config.densityDpi == newDensityDpi) return
         config.densityDpi = newDensityDpi
         Timber.tag(TAG).i("Updated densityDpi to: $newDensityDpi")
         @Suppress("DEPRECATION")

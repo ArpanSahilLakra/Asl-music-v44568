@@ -348,10 +348,8 @@ internal fun RecapStoryHost(
                 statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (Build.VERSION.SDK_INT >= 28) {
-                    attributes = attributes.also {
-                        it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    }
+                attributes = attributes.also {
+                    it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
                 if (Build.VERSION.SDK_INT >= 29) isNavigationBarContrastEnforced = false
                 // a dialog's window is laid out between the status and navigation bars by default,

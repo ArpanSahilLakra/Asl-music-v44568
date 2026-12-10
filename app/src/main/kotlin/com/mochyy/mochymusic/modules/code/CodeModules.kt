@@ -104,15 +104,13 @@ internal object CodeModules {
     }
 
     // the certificates it's signed with right now, as fingerprints
-    @Suppress("DEPRECATION")
     private fun signers(info: PackageInfo?): Set<String> {
         info ?: return emptySet()
-        val signatures = (if (Build.VERSION.SDK_INT >= 28) currentSigners(info) else null) ?: info.signatures?.toList().orEmpty()
+        val signatures = currentSigners(info).orEmpty()
         return signatures.map { signature -> MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()).joinToString("") { "%02x".format(it) } }.toSet()
     }
 
     // a key that was rotated keeps its history, only the newest one counts
-    @RequiresApi(28)
     private fun currentSigners(info: PackageInfo): List<Signature>? {
         val signing = info.signingInfo ?: return null
         return if (signing.hasMultipleSigners()) signing.apkContentsSigners?.toList() else signing.signingCertificateHistory?.takeLast(1)
@@ -152,8 +150,7 @@ internal object CodeModules {
         return false
     }
 
-    @Suppress("DEPRECATION")
-    private val SignatureFlags = PackageManager.GET_SIGNATURES or (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0)
+    private val SignatureFlags = PackageManager.GET_SIGNING_CERTIFICATES
 
     private const val Tag = "CodeModules"
     private const val ApkName = "module.apk"

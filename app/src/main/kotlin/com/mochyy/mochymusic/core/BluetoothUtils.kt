@@ -8,36 +8,25 @@ import androidx.annotation.RequiresApi
 
 fun isBluetoothHeadphoneConnected(context: Context): Boolean {
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        audioDevices.any { device ->
-            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-        }
-    } else {
-
-        @Suppress("DEPRECATION")
-        audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
+    val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    return audioDevices.any { device ->
+        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
     }
 }
 
 fun getConnectedBluetoothDeviceName(context: Context): String? {
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    @Suppress("DEPRECATION")
     val isBluetoothActive = audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
     if (!isBluetoothActive) return null
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    val activeBluetoothDevice = audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        ?: audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
 
-        val activeBluetoothDevice = audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-            ?: audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-
-        return activeBluetoothDevice?.productName?.toString()
-    } else {
-        return null
-    }
+    return activeBluetoothDevice?.productName?.toString()
 }
 
 fun isBuds(name: String?): Boolean {

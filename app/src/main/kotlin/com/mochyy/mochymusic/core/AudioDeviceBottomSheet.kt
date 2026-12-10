@@ -200,18 +200,16 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
             IntentFilter("android.media.VOLUME_CHANGED_ACTION")
         )
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            context.registerReceiver(
-                audioDeviceReceiver,
-                IntentFilter().apply {
-                    addAction(AudioManager.ACTION_HEADSET_PLUG)
-                    addAction(AudioManager.ACTION_HDMI_AUDIO_PLUG)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-                    }
+        context.registerReceiver(
+            audioDeviceReceiver,
+            IntentFilter().apply {
+                addAction(AudioManager.ACTION_HEADSET_PLUG)
+                addAction(AudioManager.ACTION_HDMI_AUDIO_PLUG)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
                 }
-            )
-        }
+            }
+        )
 
         loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
             audioDevices = devices
@@ -223,20 +221,16 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
 
         val handler = Handler(Looper.getMainLooper())
 
-        val audioDeviceCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            object : android.media.AudioDeviceCallback() {
-                override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
-                    refreshDevices()
-                }
-                override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
-                    refreshDevices()
-                }
+        val audioDeviceCallback = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                refreshDevices()
             }
-        } else null
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
-            audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
+            override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                refreshDevices()
+            }
         }
+
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
 
         val bluetoothReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -264,9 +258,7 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
 
         onDispose {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
-                    audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-                }
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
                 context.unregisterReceiver(volumeChangeReceiver)
                 context.unregisterReceiver(audioDeviceReceiver)
                 context.unregisterReceiver(bluetoothReceiver)
@@ -824,83 +816,77 @@ private fun loadDevices(
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val devices = mutableListOf<AudioDevice>()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            var hasActiveDevice = false
-
-            audioDevices.forEach { deviceInfo ->
-                val device = when (deviceInfo.type) {
-                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
-                        AudioDevice(
-                            name = deviceInfo.productName?.toString() ?: "Bluetooth Device",
-                            type = AudioDeviceType.BLUETOOTH,
-                            isConnected = true,
-                            isActive = false,
-                            batteryLevel = null,
-                            deviceId = deviceInfo.id
-                        )
-                    }
-
-                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> {
-                        AudioDevice(
-                            name = context.getString(R.string.wired_headphones),
-                            type = AudioDeviceType.WIRED_HEADPHONES,
-                            isConnected = true,
-                            isActive = false,
-                            deviceId = deviceInfo.id
-                        )
-                    }
-                    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> {
-                        AudioDevice(
-                            name = deviceInfo.productName?.toString() ?: "USB Audio",
-                            type = AudioDeviceType.USB_HEADSET,
-                            isConnected = true,
-                            isActive = false,
-                            deviceId = deviceInfo.id
-                        )
-                    }
-                    AudioDeviceInfo.TYPE_HDMI -> {
-                        AudioDevice(
-                            name = context.getString(R.string.hdmi),
-                            type = AudioDeviceType.HDMI,
-                            isConnected = true,
-                            isActive = false,
-                            deviceId = deviceInfo.id
-                        )
-                    }
-                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
-                        AudioDevice(
-                            name = context.getString(R.string.phone_speaker),
-                            type = AudioDeviceType.PHONE_SPEAKER,
-                            isConnected = true,
-                            isActive = false,
-                            deviceId = deviceInfo.id
-                        )
-                    }
-                    else -> null
+        val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        audioDevices.forEach { deviceInfo ->
+            val device = when (deviceInfo.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
+                    AudioDevice(
+                        name = deviceInfo.productName?.toString() ?: "Bluetooth Device",
+                        type = AudioDeviceType.BLUETOOTH,
+                        isConnected = true,
+                        isActive = false,
+                        batteryLevel = null,
+                        deviceId = deviceInfo.id
+                    )
                 }
-                device?.let { devices.add(it) }
-            }
 
-            val activeDevice = determineActiveDevice(audioManager, audioDevices, preferredDeviceId)
-            val updatedDevices = devices.map { device ->
-                device.copy(isActive = device.deviceId == activeDevice?.id)
-            }
-
-            val sortedDevices = updatedDevices.sortedWith(compareBy<AudioDevice> {
-                when (it.type) {
-                    AudioDeviceType.PHONE_SPEAKER -> 0
-                    AudioDeviceType.WIRED_HEADPHONES -> 1
-                    AudioDeviceType.USB_HEADSET -> 2
-                    AudioDeviceType.BLUETOOTH -> 3
-                    else -> 4
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> {
+                    AudioDevice(
+                        name = context.getString(R.string.wired_headphones),
+                        type = AudioDeviceType.WIRED_HEADPHONES,
+                        isConnected = true,
+                        isActive = false,
+                        deviceId = deviceInfo.id
+                    )
                 }
-            }.thenBy { it.name })
-
-            onSuccess(sortedDevices.distinctBy { it.name })
-        } else {
-            loadDevicesLegacy(context, onSuccess, onError)
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> {
+                    AudioDevice(
+                        name = deviceInfo.productName?.toString() ?: "USB Audio",
+                        type = AudioDeviceType.USB_HEADSET,
+                        isConnected = true,
+                        isActive = false,
+                        deviceId = deviceInfo.id
+                    )
+                }
+                AudioDeviceInfo.TYPE_HDMI -> {
+                    AudioDevice(
+                        name = context.getString(R.string.hdmi),
+                        type = AudioDeviceType.HDMI,
+                        isConnected = true,
+                        isActive = false,
+                        deviceId = deviceInfo.id
+                    )
+                }
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
+                    AudioDevice(
+                        name = context.getString(R.string.phone_speaker),
+                        type = AudioDeviceType.PHONE_SPEAKER,
+                        isConnected = true,
+                        isActive = false,
+                        deviceId = deviceInfo.id
+                    )
+                }
+                else -> null
+            }
+            device?.let { devices.add(it) }
         }
+
+        val activeDevice = determineActiveDevice(audioManager, audioDevices, preferredDeviceId)
+        val updatedDevices = devices.map { device ->
+            device.copy(isActive = device.deviceId == activeDevice?.id)
+        }
+
+        val sortedDevices = updatedDevices.sortedWith(compareBy<AudioDevice> {
+            when (it.type) {
+                AudioDeviceType.PHONE_SPEAKER -> 0
+                AudioDeviceType.WIRED_HEADPHONES -> 1
+                AudioDeviceType.USB_HEADSET -> 2
+                AudioDeviceType.BLUETOOTH -> 3
+                else -> 4
+            }
+        }.thenBy { it.name })
+
+        onSuccess(sortedDevices.distinctBy { it.name })
     } catch (e: Exception) {
         onError("Failed to load devices: ${e.message}")
     }
@@ -910,26 +896,25 @@ private fun determineActiveDevice(
     audioManager: AudioManager,
     audioDevices: Array<AudioDeviceInfo>,
     preferredDeviceId: Int?
-): AudioDeviceInfo? =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val preferred = if (preferredDeviceId != null) {
-            audioDevices.find { it.id == preferredDeviceId }
-        } else null
-
-        preferred ?: when {
-            audioDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } ->
-                audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-            audioDevices.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-            } ->
-                audioDevices.find {
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                }
-            else -> audioDevices.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        }
+): AudioDeviceInfo? {
+    val preferred = if (preferredDeviceId != null) {
+        audioDevices.find { it.id == preferredDeviceId }
     } else null
+
+    return preferred ?: when {
+        audioDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } ->
+            audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        audioDevices.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+        } ->
+            audioDevices.find {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            }
+        else -> audioDevices.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+    }
+}
 
 @Suppress("DEPRECATION")
 private fun loadDevicesLegacy(context: Context, onSuccess: (List<AudioDevice>) -> Unit, onError: (String) -> Unit) {

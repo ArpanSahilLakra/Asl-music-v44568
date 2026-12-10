@@ -32,30 +32,26 @@ class IpodHaptics(context: Context) {
     fun click() = play(pressEffect, 16L)
 
     // handed to a thread of its own: each buzz is a call into the system, and on miui a fast spin of them stuttered the list
-    private fun play(effect: Any?, fallbackMs: Long) {
+    private fun play(effect: VibrationEffect?, fallbackMs: Long) {
         val motor = vibrator ?: return
         HapticsThread.handler.post {
             runCatching {
-                if (Build.VERSION.SDK_INT >= 26 && effect is VibrationEffect) {
+                if (effect != null) {
                     motor.vibrate(effect)
                 } else {
-                    @Suppress("DEPRECATION")
-                    motor.vibrate(fallbackMs)
+                    motor.vibrate(VibrationEffect.createOneShot(fallbackMs, VibrationEffect.DEFAULT_AMPLITUDE))
                 }
             }
         }
     }
 
     // the best the motor can do, newest first: a composed primitive, a predefined effect, then a short pulse
-    private fun effect(primitive: Primitive, scale: Float, predefined: Int, oneShotMs: Long, amplitude: Int): Any? {
+    private fun effect(primitive: Primitive, scale: Float, predefined: Int, oneShotMs: Long, amplitude: Int): VibrationEffect? {
         val motor = vibrator ?: return null
         if (Build.VERSION.SDK_INT >= 30) composed(motor, primitive, scale)?.let { return it }
         if (Build.VERSION.SDK_INT >= 29) return VibrationEffect.createPredefined(predefined)
-        if (Build.VERSION.SDK_INT >= 26) {
-            val strength = if (motor.hasAmplitudeControl()) amplitude else VibrationEffect.DEFAULT_AMPLITUDE
-            return VibrationEffect.createOneShot(oneShotMs, strength)
-        }
-        return null
+        val strength = if (motor.hasAmplitudeControl()) amplitude else VibrationEffect.DEFAULT_AMPLITUDE
+        return VibrationEffect.createOneShot(oneShotMs, strength)
     }
 
     @RequiresApi(30)

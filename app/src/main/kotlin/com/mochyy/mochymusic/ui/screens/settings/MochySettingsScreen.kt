@@ -16,12 +16,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +43,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -252,6 +257,7 @@ private val SettingsIndex = listOf(
     SettingsEntry("Cipher", "Experimental", "experimental_settings", "player script signature refresh"),
     SettingsEntry("Playback diagnostics", "Experimental", "experimental_settings", "logs potoken stream client debug"),
     SettingsEntry("Repeat initial setup", "Experimental", "experimental_settings", "onboarding wizard setup"),
+    SettingsEntry("Performance mode", "App behaviour", "app_behaviour_settings", "performance mode lite mode low end ram smooth battery reduce animations blur"),
     SettingsEntry("Show where songs play from", "Experimental", "experimental_settings", "source banner toast apple music monochrome youtube"),
     SettingsEntry("Force playback", "Experimental", "experimental_settings", "fallback skip error stream failed youtube"),
 
@@ -417,15 +423,22 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
 
     val (profilePicUri) = rememberPreference(ProfilePicUriKey, "")
 
-    var query by remember { mutableStateOf(TextFieldValue()) }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var isSearchFocused by remember { mutableStateOf(false) }
 
     val isSearching = isSearchFocused || query.text.isNotBlank()
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    @OptIn(ExperimentalLayoutApi::class)
+    val isImeVisible = WindowInsets.isImeVisible
 
     BackHandler(enabled = isSearching) {
-        query = TextFieldValue()
-        isSearchFocused = false
-        focusManager.clearFocus()
+        if (isImeVisible) {
+            keyboardController?.hide()
+        } else {
+            query = TextFieldValue()
+            isSearchFocused = false
+            focusManager.clearFocus()
+        }
     }
 
     val recommendedItem = remember { RecommendedOptions.random() }
@@ -474,6 +487,7 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(scrollState)
         ) {
             Spacer(modifier = Modifier.height(searchTopBarHeight(titleBlockHeight = SettingsTitleBlockHeight)))

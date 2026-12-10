@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
@@ -447,14 +448,47 @@ fun GlassPillBackground(
     var position by remember { mutableStateOf(Offset.Zero) }
 
     val (disableBlur) = rememberPreference(DisableBlurKey, defaultValue = false)
+    val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+    val noLiveBlur = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || liteMode || disableBlur
+
+    if (noLiveBlur) {
+        val fallbackColor = when {
+            foundationColor != null && foundationColor != Color.Transparent -> foundationColor
+            tint != Color.Transparent -> tint.copy(alpha = (tint.alpha * 1.35f).coerceIn(0.65f, 0.94f))
+            else -> Color(0xFF1A1A1E).copy(alpha = 0.88f)
+        }
+        val baseModifier = modifier.then(if (shape != null) Modifier.clip(shape) else Modifier)
+        Box(
+            modifier = baseModifier.drawBehind {
+                if (mask != null) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to fallbackColor,
+                            0.72f to fallbackColor.copy(alpha = fallbackColor.alpha * 0.65f),
+                            1f to Color.Transparent,
+                        )
+                    )
+                } else {
+                    drawRect(fallbackColor)
+                    if (tint != Color.Transparent && tint != fallbackColor) {
+                        drawRect(tint)
+                    }
+                }
+                accentWash?.invoke()?.let { wash ->
+                    if (wash.alpha > 0f) drawRect(wash)
+                }
+            }
+        )
+        return
+    }
+
     val (blurStrengthPx) = rememberPreference(com.mochyy.mochymusic.constants.BlurStrengthPxKey, defaultValue = 25f)
 
     val currentBlurRadius by rememberUpdatedState(blurRadius)
 
     // The blur actually applied, clamped the way BlurEffectCache clamps it.
     val radius = {
-        if (disableBlur) 0f
-        else BlurEffectCache.effectiveRadius(currentBlurRadius() * (blurStrengthPx / 25f))
+        BlurEffectCache.effectiveRadius(currentBlurRadius() * (blurStrengthPx / 25f))
     }
 
     DownscaledBlur(

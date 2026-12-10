@@ -158,13 +158,8 @@ object ActiveSkin {
         val regular = skin.fontFile(font.regular)?.takeIf { it.isFile } ?: return null
         val bold = skin.fontFile(font.bold)?.takeIf { it.isFile }
         // a broken file throws here, off the main thread, not the first time some text draws with it
-        val typeface = android.graphics.Typeface.createFromFile(regular)
-        // fonts from files with their weights are android 8+, older phones get the regular one and a drawn bold
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            FontFamily(listOfNotNull(Font(regular, FontWeight.Normal), bold?.let { Font(it, FontWeight.Bold) }))
-        } else {
-            FontFamily(typeface)
-        }
+        android.graphics.Typeface.createFromFile(regular)
+        FontFamily(listOfNotNull(Font(regular, FontWeight.Normal), bold?.let { Font(it, FontWeight.Bold) }))
     }.onFailure { Timber.tag("ActiveSkin").w(it, "Couldn't load the look's font") }.getOrNull()
 
     private const val MaxShaderBytes = 64 * 1024

@@ -30,12 +30,27 @@ object AppMotion {
     /** false: lyric lines, title morphs, menus and page wipes stay sharp, glass blur isn't touched */
     var elementBlur by mutableStateOf(true)
 
+    /** true while Lite Mode is active (shortens animations and skips heavy transitions). */
+    var liteMode by mutableStateOf(false)
+
     private var systemScale by mutableFloatStateOf(1f)
+
+    /** true when the system Accessibility "Remove animations" setting is enabled. */
+    val isSystemReducedMotion: Boolean
+        get() = systemScale <= 0f
+
+    /** true when decorative animations (shimmer, reveals, shared elements) should be skipped. */
+    val shouldSkipHeavyAnimations: Boolean
+        get() = !enabled || isSystemReducedMotion || liteMode
 
     /** handed to the window's recomposer, so every animation in the app reads it each frame */
     val durationScale: MotionDurationScale = object : MotionDurationScale {
         override val scaleFactor: Float
-            get() = if (!enabled) 0f else systemScale / speed.coerceAtLeast(0.1f)
+            get() {
+                if (!enabled || systemScale <= 0f) return 0f
+                val effectiveSpeed = if (liteMode) maxOf(speed, 2.0f) else speed
+                return systemScale / effectiveSpeed.coerceAtLeast(0.1f)
+            }
     }
 
     // keeps android's animator duration scale in step, the way compose's own scale did before we replaced it
@@ -59,22 +74,22 @@ fun animationSpeedLabel(speed: Float): String {
     return "${text}x"
 }
 
-/** [transition], or no transition at all while animations are switched off */
+/** [transition], or no transition at all while animations are switched off or in lite mode */
 fun AnimatedContentTransitionScope<NavBackStackEntry>.motionEnter(
     transition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition?,
-): EnterTransition? = if (AppMotion.enabled) transition() else EnterTransition.None
+): EnterTransition? = if (!AppMotion.shouldSkipHeavyAnimations) transition() else EnterTransition.None
 
-/** [transition], or no transition at all while animations are switched off */
+/** [transition], or no transition at all while animations are switched off or in lite mode */
 fun AnimatedContentTransitionScope<NavBackStackEntry>.motionExit(
     transition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition?,
-): ExitTransition? = if (AppMotion.enabled) transition() else ExitTransition.None
+): ExitTransition? = if (!AppMotion.shouldSkipHeavyAnimations) transition() else ExitTransition.None
 
-/** The NavHost's own defaults, which can't be null: [transition], or none while animations are off */
+/** The NavHost's own defaults, which can't be null: [transition], or none while animations are off or in lite mode */
 fun AnimatedContentTransitionScope<NavBackStackEntry>.defaultMotionEnter(
     transition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition,
-): EnterTransition = if (AppMotion.enabled) transition() else EnterTransition.None
+): EnterTransition = if (!AppMotion.shouldSkipHeavyAnimations) transition() else EnterTransition.None
 
-/** The NavHost's own defaults, which can't be null: [transition], or none while animations are off */
+/** The NavHost's own defaults, which can't be null: [transition], or none while animations are off or in lite mode */
 fun AnimatedContentTransitionScope<NavBackStackEntry>.defaultMotionExit(
     transition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition,
-): ExitTransition = if (AppMotion.enabled) transition() else ExitTransition.None
+): ExitTransition = if (!AppMotion.shouldSkipHeavyAnimations) transition() else ExitTransition.None

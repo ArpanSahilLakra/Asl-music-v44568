@@ -184,7 +184,7 @@ fun Modifier.studioCaptureSource(capture: StudioCapture?): Modifier {
 /** a soft copy of [image]: an eighth of the size, box-blurred three times */
 internal fun softBackdrop(image: ImageBitmap): ImageBitmap {
     val source = image.asAndroidBitmap().let {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.config == Bitmap.Config.HARDWARE) {
+        if (it.config == Bitmap.Config.HARDWARE) {
             it.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             it

@@ -142,18 +142,16 @@ class MusicAlarmReceiver : BroadcastReceiver() {
     }
 
     private fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "ASL Beats Music Alarms",
-                    NotificationManager.IMPORTANCE_HIGH,
-                ).apply {
-                    description = "Scheduled musical wake-up notifications"
-                }
-                manager.createNotificationChannel(channel)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "ASL Beats Music Alarms",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Scheduled musical wake-up notifications"
             }
+            manager.createNotificationChannel(channel)
         }
     }
 

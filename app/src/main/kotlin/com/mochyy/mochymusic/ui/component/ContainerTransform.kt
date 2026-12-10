@@ -143,7 +143,10 @@ fun Modifier.containerTransformSource(
     cornerRadius: Dp = HomeCardCornerRadius,
     coverUrl: String? = null,
 ): Modifier {
-    if (key == null) return this
+    if (key == null ||
+        com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) return this
     val sharedScope = LocalSharedTransitionScope.current ?: return this
     val visibilityScope = LocalNavAnimatedContentScope.current ?: return this
     val clip = rememberMorphingCornerClip(key, cornerRadius)
@@ -176,7 +179,10 @@ fun Modifier.containerTransformTarget(
     key: String?,
     sourceCornerRadius: Dp = HomeCardCornerRadius,
 ): Modifier {
-    if (key == null) return this
+    if (key == null ||
+        com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) return this
     val sharedScope = LocalSharedTransitionScope.current ?: return this
     val visibilityScope = LocalNavAnimatedContentScope.current ?: return this
     val clip = rememberMorphingCornerClip(key, sourceCornerRadius)

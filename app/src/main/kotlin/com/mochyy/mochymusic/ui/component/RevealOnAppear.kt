@@ -105,6 +105,14 @@ fun <T : Any> RevealWhenLoaded(
     bones: @Composable () -> Unit,
     content: @Composable (T) -> Unit,
 ) {
+    if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) {
+        Box(modifier = modifier) {
+            if (data == null) bones() else content(data)
+        }
+        return
+    }
     val slidePx = with(LocalDensity.current) { RevealSlideDistance.roundToPx() }
 
     AnimatedContent(
@@ -143,6 +151,11 @@ fun Modifier.revealOnAppear(
     delayMillis: Int = 0,
     cascade: Boolean = false,
 ): Modifier {
+    if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) {
+        return this
+    }
     val alreadySeen = remember(key) { seenState.hasSeen(key) }
     if (alreadySeen) return this
 
@@ -172,6 +185,12 @@ fun BonesHost(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    ) {
+        Column(modifier = modifier, content = content)
+        return
+    }
     val wave = rememberInfiniteTransition(label = "bones")
     val phase = wave.animateFloat(
         initialValue = 0f,

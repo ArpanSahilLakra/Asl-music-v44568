@@ -36,7 +36,10 @@ object BlurEffectCache {
         tileMode: Shader.TileMode = Shader.TileMode.CLAMP,
         allowLargeRadius: Boolean = false,
     ): RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radius <= 0.5f) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            radius <= 0.5f
+        ) {
             return null
         }
 
@@ -91,7 +94,10 @@ object BlurEffectCache {
         radius: Float,
         tileMode: Shader.TileMode = Shader.TileMode.CLAMP
     ): android.graphics.RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radius <= 0.5f) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            radius <= 0.5f
+        ) {
             return null
         }
 
@@ -114,5 +120,10 @@ object BlurEffectCache {
             val r = step * quant
             android.graphics.RenderEffect.createBlurEffect(r, r, tileMode)
         }
+    }
+
+    fun clear() {
+        composeCache.clear()
+        nativeCache.clear()
     }
 }

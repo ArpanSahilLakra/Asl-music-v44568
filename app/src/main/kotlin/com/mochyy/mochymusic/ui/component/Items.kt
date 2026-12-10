@@ -72,6 +72,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
 import androidx.compose.ui.zIndex
+import coil3.request.bitmapConfig
+import coil3.request.crossfade
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.Download.STATE_COMPLETED
@@ -1165,9 +1167,23 @@ fun ItemThumbnail(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
         if (albumIndex == null) {
+            val context = LocalContext.current
+            val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+            val imageModel = remember(thumbnailUrl, liteMode, context) {
+                if (liteMode) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(thumbnailUrl?.resize(224, 224))
+                        .size(224, 224)
+                        .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                        .crossfade(80)
+                        .build()
+                } else {
+                    thumbnailUrl?.resize(384, 384)
+                }
+            }
             // the box above already clips to the shape, a second clip here was just one more layer per cover
             AsyncImage(
-                model = thumbnailUrl?.resize(384, 384),
+                model = imageModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

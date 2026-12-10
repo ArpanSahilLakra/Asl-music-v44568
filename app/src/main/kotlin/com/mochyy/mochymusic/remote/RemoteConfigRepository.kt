@@ -119,7 +119,7 @@ class RemoteConfigRepository @Inject constructor(
     private val _privacyConsentAccepted = MutableStateFlow(true)
     val privacyConsentAccepted: StateFlow<Boolean> = _privacyConsentAccepted.asStateFlow()
 
-    private val _userState = MutableStateFlow(readFastUserState(context))
+    private val _userState = MutableStateFlow(RemoteUserState())
     val userState: StateFlow<RemoteUserState> = _userState.asStateFlow()
 
     private val _shortUserId = MutableStateFlow("")
@@ -175,6 +175,7 @@ class RemoteConfigRepository @Inject constructor(
 
     init {
         scope.launch(Dispatchers.IO) {
+            _userState.value = readFastUserState(context)
             loadPersistedState()
             ensureUserIdComputed()
             com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
@@ -985,13 +986,18 @@ class RemoteConfigRepository @Inject constructor(
         if (!_interstitialStateLoaded.value) return false
         if (_isPlaying.value) return false
         if (interstitialShownThisSession.get()) return false
-        val gapMinutes = maxOf(
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+        if (liteMode && com.mochyy.mochymusic.core.device.LiteMode.isUnderMemoryPressure(context)) {
+            return false
+        }
+        val baseGapMinutes = maxOf(
             DEFAULT_INTERSTITIAL_GAP_MINUTES,
             RemoteAdPolicy.effectiveAppOpenGapMinutes(
                 _snapshot.value.adConfig,
                 DEFAULT_INTERSTITIAL_GAP_MINUTES,
             ),
         )
+        val gapMinutes = if (liteMode) maxOf(baseGapMinutes * 2, 60) else baseGapMinutes
         val lastShown = _lastInterstitialShownMs.value
         if (lastShown > 0L && (nowMs - lastShown) < gapMinutes * 60_000L) {
             return false

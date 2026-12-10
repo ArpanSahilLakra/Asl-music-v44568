@@ -27,6 +27,17 @@ fun ShimmerHost(
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val skipShimmer = com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+        com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations
+    if (skipShimmer) {
+        Column(
+            horizontalAlignment = horizontalAlignment,
+            verticalArrangement = verticalArrangement,
+            modifier = modifier,
+            content = content,
+        )
+        return
+    }
     Column(
         horizontalAlignment = horizontalAlignment,
         verticalArrangement = verticalArrangement,

@@ -11,19 +11,26 @@ object NotRecommended {
     const val PREFS_NAME = "not_recommended"
     private const val KEY_SONGS = "songs"
 
-    private lateinit var prefs: SharedPreferences
+    @Volatile
+    private var prefs: SharedPreferences? = null
 
     @Volatile
     private var cached: Set<String>? = null
 
-    // opening the file here starts loading it in the background, so the first check later doesn't wait on disk
+    // opening the file on a background thread avoids main-thread disk reads on cold start
     fun init(context: Context) {
-        prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        if (cached == null) {
+            cached = sp.getStringSet(KEY_SONGS, null).orEmpty().toSet()
+        }
     }
 
     val songs: Set<String>
         get() = cached ?: synchronized(this) {
-            cached ?: prefs.getStringSet(KEY_SONGS, null).orEmpty().toSet().also { cached = it }
+            cached ?: prefs?.getStringSet(KEY_SONGS, null).orEmpty().toSet().also {
+                if (prefs != null) cached = it
+            }
         }
 
     operator fun contains(songId: String): Boolean = songId in songs
@@ -36,6 +43,6 @@ object NotRecommended {
 
     private fun save(next: Set<String>) {
         cached = next
-        prefs.edit { putStringSet(KEY_SONGS, next) }
+        prefs?.edit { putStringSet(KEY_SONGS, next) }
     }
 }

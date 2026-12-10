@@ -36,9 +36,21 @@ object NetworkModule {
      */
     @Provides
     @Singleton
-    fun provideSharedOkHttpClient(): OkHttpClient {
+    fun provideSharedOkHttpClient(@ApplicationContext context: Context): OkHttpClient {
+        val lowEnd = com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            com.mochyy.mochymusic.core.device.isLowEndDevice(context)
+        val dispatcher = okhttp3.Dispatcher().apply {
+            if (lowEnd) {
+                maxRequests = 16
+                maxRequestsPerHost = 3
+            } else {
+                maxRequests = 48
+                maxRequestsPerHost = 5
+            }
+        }
         return OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(if (lowEnd) 4 else 8, if (lowEnd) 3 else 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

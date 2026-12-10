@@ -89,7 +89,15 @@ object AppModule {
         @ApplicationContext context: Context,
         databaseProvider: DatabaseProvider,
     ): SimpleCache {
-        val cacheSize = context.dataStore[MaxSongCacheSizeKey] ?: 512
+        val defaultCacheMb = if (
+            com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            com.mochyy.mochymusic.core.device.isLowEndDevice(context)
+        ) {
+            256
+        } else {
+            512
+        }
+        val cacheSize = context.dataStore[MaxSongCacheSizeKey] ?: defaultCacheMb
         return SimpleCache(
             com.mochyy.mochymusic.playback.StoragePlaces.dir(context, com.mochyy.mochymusic.playback.StoredKind.SongCache),
             when (cacheSize) {

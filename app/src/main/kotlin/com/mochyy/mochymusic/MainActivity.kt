@@ -226,6 +226,7 @@ import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -407,13 +408,14 @@ class MainActivity : ComponentActivity() {
         }
         introRequested = savedInstanceState == null && intent?.action == Intent.ACTION_MAIN
         if (introRequested) LaunchGate.begin() else LaunchGate.skip()
-        // kept in step with the icon in use, in case it was switched some way other than customisation
-        com.mochyy.mochymusic.utils.AppIcons.syncSplash(this)
-        // the first start after an import says so once the intro is out of the way
-        com.mochyy.mochymusic.importer.transfer.TransferRestore.takeRestoredNote(this)?.let { note ->
-            lifecycleScope.launch {
-                LaunchGate.awaitIntro()
-                com.mochyy.mochymusic.ui.component.TopToaster.show(note, iconRes = R.drawable.backup, durationMs = 5000L)
+        // Defer non-critical splash icon sync and post-import disk note check off the main thread
+        lifecycleScope.launch(Dispatchers.IO) {
+            LaunchGate.awaitIntro()
+            runCatching { com.mochyy.mochymusic.utils.AppIcons.syncSplash(this@MainActivity) }
+            com.mochyy.mochymusic.importer.transfer.TransferRestore.takeRestoredNote(this@MainActivity)?.let { note ->
+                withContext(Dispatchers.Main) {
+                    com.mochyy.mochymusic.ui.component.TopToaster.show(note, iconRes = R.drawable.backup, durationMs = 5000L)
+                }
             }
         }
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -635,8 +637,9 @@ class MainActivity : ComponentActivity() {
                         if (searchQuery.isNotEmpty()) {
                             navController.navigate("search/${URLEncoder.encode(searchQuery, "UTF-8")}")
 
-                            if (dataStore[PauseSearchHistoryKey] != true) {
-                                lifecycleScope.launch(Dispatchers.IO) {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                val paused = dataStore.data.first()[PauseSearchHistoryKey] == true
+                                if (!paused) {
                                     database.query {
                                         insert(SearchHistory(query = searchQuery))
                                     }
@@ -943,6 +946,7 @@ class MainActivity : ComponentActivity() {
                             }
                         ) {
                             Scaffold(
+                            containerColor = Color.Transparent,
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             topBar = {
                                 AnimatedVisibility(
@@ -1500,11 +1504,22 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             dataStore.data
                 .map { prefs ->
+                    val perfMode = prefs[com.mochyy.mochymusic.constants.PerformanceModeKey]
+                        .toEnum(defaultValue = com.mochyy.mochymusic.core.device.PerformanceMode.AUTO)
+                    val lite = when (perfMode) {
+                        com.mochyy.mochymusic.core.device.PerformanceMode.ON -> true
+                        com.mochyy.mochymusic.core.device.PerformanceMode.OFF -> false
+                        com.mochyy.mochymusic.core.device.PerformanceMode.AUTO ->
+                            com.mochyy.mochymusic.core.device.LiteMode.isLowEndHardware
+                    }
                     LookSettings(
                         animations = prefs[com.mochyy.mochymusic.constants.EnableElementBlurAnimatorKey] ?: true,
                         speed = prefs[com.mochyy.mochymusic.constants.AnimationSpeedKey] ?: 1f,
-                        elementBlur = prefs[com.mochyy.mochymusic.constants.ElementBlurKey] ?: true,
+                        elementBlur = (prefs[com.mochyy.mochymusic.constants.ElementBlurKey] ?: true) &&
+                            !lite &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                         coverRadius = prefs[com.mochyy.mochymusic.constants.ThumbnailCornerRadiusKey] ?: 25f,
+                        liteMode = lite,
                     )
                 }
                 .distinctUntilChanged()
@@ -1512,6 +1527,7 @@ class MainActivity : ComponentActivity() {
                     com.mochyy.mochymusic.ui.utils.AppMotion.enabled = look.animations
                     com.mochyy.mochymusic.ui.utils.AppMotion.speed = look.speed
                     com.mochyy.mochymusic.ui.utils.AppMotion.elementBlur = look.elementBlur
+                    com.mochyy.mochymusic.ui.utils.AppMotion.liteMode = look.liteMode
                     val r = look.coverRadius.coerceIn(0f, 45f)
                     com.mochyy.mochymusic.ui.component.HomeCardCornerRadius = r.dp
                     com.mochyy.mochymusic.constants.GridThumbnailCornerRadius = (r * 0.6f).coerceIn(0f, 28f).dp
@@ -1520,12 +1536,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private data class LookSettings(val animations: Boolean, val speed: Float, val elementBlur: Boolean, val coverRadius: Float)
+    private data class LookSettings(
+        val animations: Boolean,
+        val speed: Float,
+        val elementBlur: Boolean,
+        val coverRadius: Float,
+        val liteMode: Boolean,
+    )
 
     // people who had the old lyrics shader switch off land on the matching shaderless lyric style, once
     private fun moveOffOldLyricsShaderSwitch() {
-        if (dataStore[com.mochyy.mochymusic.constants.LyricsWaveAnimationKey] != false) return
         lifecycleScope.launch(Dispatchers.IO) {
+            val current = dataStore.data.first()[com.mochyy.mochymusic.constants.LyricsWaveAnimationKey]
+            if (current != false) return@launch
             dataStore.edit { prefs ->
                 if (prefs[com.mochyy.mochymusic.constants.LyricsWaveAnimationKey] != false) return@edit
                 val stored = prefs[com.mochyy.mochymusic.constants.LyricsMotionStyleKey]
@@ -1745,17 +1768,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @SuppressLint("ObsoleteSdkInt")
     private fun setSystemBarAppearance(isDark: Boolean) {
         WindowCompat.getInsetsController(window, window.decorView.rootView).apply {
             isAppearanceLightStatusBars = !isDark
             isAppearanceLightNavigationBars = !isDark
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            window.statusBarColor = (if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.2f)).toArgb()
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            window.navigationBarColor = (if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.2f)).toArgb()
         }
     }
 }
@@ -1838,7 +1854,6 @@ private const val StatusBarLeavesAt = 0.82f
 
 // with the status bar hidden android 9 to 14 paints a notched phone's camera strip black unless the window may draw there
 private fun android.view.Window.drawUnderCutout(on: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
     val mode = if (on) {
         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     } else {

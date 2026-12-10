@@ -68,14 +68,9 @@ fun PhotoCropperContainer(
             overlayProgress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 220f))
             withContext(Dispatchers.IO) {
                 try {
-                    val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val source = ImageDecoder.createSource(context.contentResolver, uri)
-                        ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                            decoder.isMutableRequired = true
-                        }
-                    } else {
-                        @Suppress("DEPRECATION")
-                        MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                    val source = ImageDecoder.createSource(context.contentResolver, uri)
+                    val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                        decoder.isMutableRequired = true
                     }
 
                     val maxDim = 2048

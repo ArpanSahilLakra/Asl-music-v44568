@@ -462,7 +462,7 @@ class ModulesViewModel @Inject constructor(
             return "Licensed on this phone (Widevine ${level ?: "?"}, ${drm.initData.size} keys)"
         } finally {
             session?.let { runCatching { mediaDrm.closeSession(it) } }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) mediaDrm.close() else @Suppress("DEPRECATION") mediaDrm.release()
+            mediaDrm.close()
         }
     }
 

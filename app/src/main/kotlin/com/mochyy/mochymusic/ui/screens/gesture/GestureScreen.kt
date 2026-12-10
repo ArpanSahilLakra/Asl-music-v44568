@@ -132,8 +132,8 @@ private enum class CustomiseSection(@StringRes val titleRes: Int, val keys: List
     BOTTOM_BAR(R.string.customise_bottom_bar, listOf(BottomBarHighlightKey), "bottom bar navigation bar nav buttons gesture handle back home recents player hide"),
     GESTURE(R.string.customise_gesture, listOf("Gesture", "Swipe right", "Swipe left", "Swipe down anywhere to close"), "gesture swipe left right slide songs player close down");
 
-    // launcher icons only switch on android 8+, where launchers draw adaptive icons
-    val available: Boolean get() = this != ICONS || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+    // adaptive launcher icons are supported on all supported Android versions (minSdk 28)
+    val available: Boolean get() = true
 
     // every word typed has to show up in the section's english words, its names, or its title in the app's language
     fun matches(query: String, shownTitle: String): Boolean {

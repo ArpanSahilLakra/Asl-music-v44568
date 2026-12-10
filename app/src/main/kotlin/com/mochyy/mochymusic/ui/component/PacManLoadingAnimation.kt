@@ -68,7 +68,10 @@ fun PacmanLoader(
             ) == 0f
         }.getOrDefault(false)
     }
-    val shouldAnimate = !animationsDisabled && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val shouldAnimate = !animationsDisabled &&
+        !com.mochyy.mochymusic.core.device.LiteMode.isEnabled &&
+        !com.mochyy.mochymusic.ui.utils.AppMotion.shouldSkipHeavyAnimations &&
+        lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val trackWidth = size * 4.2f
 
     if (shouldAnimate) {

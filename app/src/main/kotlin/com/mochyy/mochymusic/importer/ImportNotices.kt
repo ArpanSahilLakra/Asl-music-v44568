@@ -19,11 +19,9 @@ internal object ImportNotices {
         val channelId = "music_import"
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            notificationManager.createNotificationChannel(
-                NotificationChannel(channelId, "Music import", NotificationManager.IMPORTANCE_DEFAULT)
-            )
-        }
+        notificationManager.createNotificationChannel(
+            NotificationChannel(channelId, "Music import", NotificationManager.IMPORTANCE_DEFAULT)
+        )
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED &&
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU

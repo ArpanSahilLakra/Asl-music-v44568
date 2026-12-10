@@ -21,23 +21,22 @@ object DownloadNotificationManager {
     private const val NOTIFICATION_ID = 5678
 
     fun initialize(context: Context) {
-        appContext = context
-        notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val safeContext = context.applicationContext
+        appContext = safeContext
+        notificationManager = safeContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                context.getString(R.string.download_progress_channel),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = context.getString(R.string.download_progress_description)
-                setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                enableVibration(false)
-                enableLights(false)
-            }
-            notificationManager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            context.getString(R.string.download_progress_channel),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.download_progress_description)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            enableVibration(false)
+            enableLights(false)
         }
+        notificationManager.createNotificationChannel(channel)
     }
 
     fun showDownloadStarting(version: String, fileSize: String) {

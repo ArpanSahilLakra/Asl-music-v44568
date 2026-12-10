@@ -383,34 +383,24 @@ fun verifyApkSignatureMatchesInstalled(context: Context, apk: File): Boolean {
                     android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
                 ),
             )
-        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
         }
 
-        val archiveInfo = when {
-            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU -> {
-                pm.getPackageArchiveInfo(
-                    apk.absolutePath,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(
-                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
-                    ),
-                )
-            }
-            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P -> {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(
-                    apk.absolutePath,
-                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
-                )
-            }
-            else -> {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
-            }
+        val archiveInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apk.absolutePath,
+                android.content.pm.PackageManager.PackageInfoFlags.of(
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                ),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(
+                apk.absolutePath,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+            )
         } ?: return@runCatching false
 
         if (archiveInfo.packageName != context.packageName) return@runCatching false
@@ -422,14 +412,9 @@ fun verifyApkSignatureMatchesInstalled(context: Context, apk: File): Boolean {
 }
 
 private fun extractCertSha256Set(packageInfo: android.content.pm.PackageInfo): Set<String> {
-    val signatures = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-        val signingInfo = packageInfo.signingInfo ?: return emptySet()
-        val raw = signingInfo.apkContentsSigners
-        if (!raw.isNullOrEmpty()) raw else signingInfo.signingCertificateHistory ?: emptyArray()
-    } else {
-        @Suppress("DEPRECATION")
-        packageInfo.signatures ?: emptyArray()
-    }
+    val signingInfo = packageInfo.signingInfo ?: return emptySet()
+    val raw = signingInfo.apkContentsSigners
+    val signatures = if (!raw.isNullOrEmpty()) raw else signingInfo.signingCertificateHistory ?: emptyArray()
     if (signatures.isEmpty()) return emptySet()
     val md = java.security.MessageDigest.getInstance("SHA-256")
     return signatures.map { sig ->
@@ -490,8 +475,7 @@ fun isDownloaded(context: Context, release: GithubRelease): Boolean {
 }
 
 fun canInstallPackages(context: Context): Boolean =
-    android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
-        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+    runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
 fun createInstallPermissionIntent(context: Context, newTask: Boolean = false): Intent =
     Intent(

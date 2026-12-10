@@ -1360,4 +1360,5 @@ val LivingWallpaperActiveVibeJsonKey = stringPreferencesKey("livingWallpaperActi
 // Saved Find This Vibe profiles JSON store
 val SavedVibeProfilesJsonKey = stringPreferencesKey("savedVibeProfilesJson")
 
-
+// Low-end device Performance mode ("AUTO", "ON", "OFF")
+val PerformanceModeKey = stringPreferencesKey("performanceMode")

@@ -14,8 +14,14 @@ import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -181,8 +187,109 @@ private fun generalItems(navController: NavController): List<SettingsItem> {
     val (albumsFromLikes, onAlbumsFromLikesChange) = rememberPreference(AlbumsFromLikedSongsKey, defaultValue = false)
     val (proxyOn) = rememberPreference(ProxyEnabledKey, defaultValue = false)
     val (proxyAddress) = rememberPreference(ProxyUrlKey, defaultValue = "")
+    val (performanceMode, onPerformanceModeChange) = rememberEnumPreference(
+        com.mochyy.mochymusic.constants.PerformanceModeKey,
+        defaultValue = com.mochyy.mochymusic.core.device.PerformanceMode.AUTO,
+    )
+    var showPerformanceModeDialog by remember { mutableStateOf(false) }
+    val perfContext = LocalContext.current
+
+    if (showPerformanceModeDialog) {
+        val options = listOf(
+            Triple(
+                com.mochyy.mochymusic.core.device.PerformanceMode.AUTO,
+                stringResource(R.string.performance_mode_auto),
+                stringResource(R.string.performance_mode_auto_desc),
+            ),
+            Triple(
+                com.mochyy.mochymusic.core.device.PerformanceMode.ON,
+                stringResource(R.string.performance_mode_on),
+                stringResource(R.string.performance_mode_on_desc),
+            ),
+            Triple(
+                com.mochyy.mochymusic.core.device.PerformanceMode.OFF,
+                stringResource(R.string.performance_mode_off),
+                stringResource(R.string.performance_mode_off_desc),
+            ),
+        )
+        AlertDialog(
+            onDismissRequest = { showPerformanceModeDialog = false },
+            title = { Text(stringResource(R.string.settings_performance_mode), fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    options.forEach { (mode, label, desc) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onPerformanceModeChange(mode)
+                                    com.mochyy.mochymusic.core.device.LiteMode.setMode(mode)
+                                    com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.refreshSnapshot(perfContext.applicationContext)
+                                    showPerformanceModeDialog = false
+                                }
+                                .padding(vertical = 8.dp)
+                                .testTag("performance_mode_option_${mode.name.lowercase()}"),
+                        ) {
+                            RadioButton(
+                                selected = performanceMode == mode,
+                                onClick = {
+                                    onPerformanceModeChange(mode)
+                                    com.mochyy.mochymusic.core.device.LiteMode.setMode(mode)
+                                    com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.refreshSnapshot(perfContext.applicationContext)
+                                    showPerformanceModeDialog = false
+                                },
+                            )
+                            Column(modifier = Modifier.padding(start = 8.dp)) {
+                                Text(text = label, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text(text = desc, fontSize = 12.sp, color = Color.White.copy(alpha = 0.65f))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showPerformanceModeDialog = false },
+                    modifier = Modifier.testTag("performance_mode_close_button"),
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    val performanceModeStatus = when (performanceMode) {
+        com.mochyy.mochymusic.core.device.PerformanceMode.AUTO ->
+            if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled) {
+                stringResource(R.string.performance_mode_auto_lite)
+            } else {
+                stringResource(R.string.performance_mode_auto_standard)
+            }
+        com.mochyy.mochymusic.core.device.PerformanceMode.ON -> stringResource(R.string.performance_mode_on)
+        com.mochyy.mochymusic.core.device.PerformanceMode.OFF -> stringResource(R.string.performance_mode_off)
+    }
+
     return listOf(
         languageItem(),
+        SettingsItem(
+            title = { Text(stringResource(R.string.settings_performance_mode)) },
+            highlightKey = "Performance mode",
+            searchText = stringResource(R.string.settings_performance_mode),
+            descriptionText = performanceModeStatus,
+            detail = stringResource(R.string.settings_performance_mode_detail),
+            icon = painterResource(R.drawable.tune),
+            iconShape = CircleShape,
+            onClick = { showPerformanceModeDialog = true },
+            trailingContent = {
+                Icon(
+                    painter = painterResource(R.drawable.navigate_next),
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.5f),
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+        ),
         switchItem(
             key = "Offline mode",
             title = stringResource(R.string.settings_offline_mode),

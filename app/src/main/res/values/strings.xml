@@ -584,4 +584,16 @@
 
     <string name="share_asl_beats_subtitle">Support us by sharing the app with friends</string>
     <string name="share_home_card_title">Enjoying ASL Beats? Share it with friends</string>
+
+    <!-- Performance Mode (Lite Mode) -->
+    <string name="settings_performance_mode">Performance mode</string>
+    <string name="settings_performance_mode_detail">Reduces animations, blur effects, image memory, and background prefetching so ASL Beats stays smooth on phones with 2–3 GB RAM or older Android versions.</string>
+    <string name="performance_mode_auto">Auto</string>
+    <string name="performance_mode_auto_lite">Auto (Lite mode active)</string>
+    <string name="performance_mode_auto_standard">Auto (Standard)</string>
+    <string name="performance_mode_on">On (Lite mode)</string>
+    <string name="performance_mode_off">Off</string>
+    <string name="performance_mode_auto_desc">Turns on automatically on low-RAM or older phones</string>
+    <string name="performance_mode_on_desc">Always use lighter visuals, smaller caches, and shorter buffers</string>
+    <string name="performance_mode_off_desc">Always keep full visuals and standard caches</string>
 </resources>

@@ -11,14 +11,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -131,19 +135,13 @@ fun SearchScreen(
     val activeListState = rememberLazyListState()
     val glassState = remember { GlassState() }
 
-    val collapse = rememberCollapseProgress(browseListState)
+    val browseCollapse = rememberCollapseProgress(browseListState)
+    val activeCollapse = rememberCollapseProgress(activeListState)
 
-    val activeProgress = animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = SearchCollapseDurationMs,
-            easing = SearchCollapseEasing,
-        ),
-        label = "searchActive",
-    )
-
-    val progressProvider = remember(collapse, activeProgress) {
-        { maxOf(collapse.value, activeProgress.value) }
+    // Keep the search field container completely stable when toggling active / opening IME:
+    // do not animate width or Y translation of the text field container while the keyboard opens.
+    val progressProvider = remember(browseCollapse, activeCollapse, active) {
+        { if (active) activeCollapse.value else browseCollapse.value }
     }
 
     val commit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode) {
@@ -174,22 +172,21 @@ fun SearchScreen(
         }
     }
 
-    BackHandler(enabled = active) {
-        active = false
-        focusManager.clearFocus()
-        keyboardController?.hide()
-    }
+    @OptIn(ExperimentalLayoutApi::class)
+    val isImeVisible = WindowInsets.isImeVisible
 
-    LaunchedEffect(active) {
-        if (active) {
-            runCatching { focusRequester.requestFocus() }
-        } else {
+    // First Back press closes the keyboard; second Back press exits search mode.
+    BackHandler(enabled = active) {
+        if (isImeVisible) {
             keyboardController?.hide()
+        } else {
+            active = false
+            focusManager.clearFocus()
         }
     }
 
-    // two taps on the Search tab ask for the field (requestSearchFocus). Read from this page's own
-    // entry, the one the tab flags, so other pages opening don't recompose the search page
+    // Two taps on the Search tab programmatically request focus ONCE (guarded by resetting the flag).
+    // Direct taps on the field open the keyboard through BasicTextField's own focus without re-requesting.
     val backStackEntry = androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current
         as? androidx.navigation.NavBackStackEntry
     val focusAsked = remember(backStackEntry) {
@@ -198,21 +195,21 @@ fun SearchScreen(
     LaunchedEffect(focusAsked?.value) {
         if (focusAsked?.value != true) return@LaunchedEffect
         backStackEntry?.savedStateHandle?.set(SearchFocusKey, false)
-        if (active) {
-            // already open: just bring the keyboard back
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
-        } else {
-            active = true
-        }
+        active = true
+        runCatching { focusRequester.requestFocus() }
     }
 
     DisposableEffect(Unit) {
         onDispose { focusManager.clearFocus() }
     }
 
-    val showBrowse by remember { derivedStateOf { activeProgress.value < 0.995f } }
-    val showActive by remember { derivedStateOf { activeProgress.value > 0.005f } }
+    val activeContentAlpha by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "searchActiveContentAlpha",
+    )
+    val showBrowse by remember { derivedStateOf { activeContentAlpha < 0.995f } }
+    val showActive by remember { derivedStateOf { activeContentAlpha > 0.005f } }
 
     Box(
         modifier = Modifier
@@ -230,7 +227,7 @@ fun SearchScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = 1f - activeProgress.value }
+                        .graphicsLayer { alpha = 1f - activeContentAlpha }
                 ) {
                     SearchBrowseContent(
                         listState = browseListState,
@@ -242,7 +239,7 @@ fun SearchScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = activeProgress.value }
+                        .graphicsLayer { alpha = activeContentAlpha }
                 ) {
                     SearchActiveContent(
                         listState = activeListState,
@@ -280,11 +277,12 @@ fun SearchScreen(
                 onSearch = commit,
                 placeholder = stringResource(R.string.search_tracks_placeholder),
                 focused = active,
-                leading = if (active) {
-                    {
+                // Keep a constant 20dp leading icon slot so BasicTextField never shifts horizontally on focus.
+                leading = {
+                    if (active) {
                         Icon(
                             painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.close_search),
                             tint = SearchColors.Secondary,
                             modifier = Modifier
                                 .size(20.dp)
@@ -294,11 +292,17 @@ fun SearchScreen(
                                 ) {
                                     active = false
                                     focusManager.clearFocus()
+                                    keyboardController?.hide()
                                 },
                         )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.search_outline),
+                            contentDescription = null,
+                            tint = SearchColors.Secondary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                } else {
-                    null
                 },
                 trailing = if (query.text.isNotEmpty()) {
                     {
@@ -318,12 +322,7 @@ fun SearchScreen(
                     null
                 },
                 focusRequester = focusRequester,
-                onFocusChanged = { focused -> if (focused) active = true },
-                readOnlyClick = if (!active) {
-                    { active = true }
-                } else {
-                    null
-                },
+                onFocusChanged = { focused -> if (focused && !active) active = true },
             )
         }
     }
@@ -434,9 +433,11 @@ private fun SearchActiveContent(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(
-            top = searchTopBarHeight(withTitle = false),
+            top = searchTopBarHeight(withTitle = true),
             bottom = bottomInset + 24.dp,
         ),
     ) {

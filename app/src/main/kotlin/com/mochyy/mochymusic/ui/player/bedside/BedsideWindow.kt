@@ -25,8 +25,8 @@ import com.mochyy.mochymusic.ui.component.LocalPlayerBottomSheetState
 import com.mochyy.mochymusic.ui.player.findActivity
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-// asking for an unlock from over the lock screen needs android 8.1, older phones just don't get the option
-internal val LockScreenSupported: Boolean get() = Build.VERSION.SDK_INT >= 27
+// lock-screen unlock is supported on all supported Android versions (minSdk 28)
+internal const val LockScreenSupported: Boolean = true
 
 // how open the player must look before the bedside keeps the screen on or stands over the lock screen
 private const val OpenEnough = 0.9f
@@ -58,21 +58,20 @@ private fun Activity.keepAwake(on: Boolean) {
 }
 
 private fun Activity.standOverLockScreen(on: Boolean) {
-    if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(on)
+    setShowWhenLocked(on)
 }
 
 // over the lock screen this asks for the phone to be unlocked and only then does it; unlocked, it just does it
 internal fun Context.unlockThen(action: () -> Unit) {
     val activity = findActivity()
     val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-    if (activity == null || keyguard == null || !keyguard.isKeyguardLocked || Build.VERSION.SDK_INT < 27) {
+    if (activity == null || keyguard == null || !keyguard.isKeyguardLocked) {
         action()
         return
     }
     askToUnlock(activity, keyguard, action)
 }
 
-@RequiresApi(27)
 private fun askToUnlock(activity: Activity, keyguard: KeyguardManager, then: () -> Unit) {
     keyguard.requestDismissKeyguard(
         activity,

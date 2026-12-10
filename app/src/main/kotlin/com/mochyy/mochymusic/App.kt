@@ -17,6 +17,7 @@ import coil3.memory.MemoryCache
 import coil3.svg.SvgDecoder
 import coil3.request.CachePolicy
 import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import com.music.innertube.YouTube
 import com.music.innertube.models.IpVersion
@@ -66,13 +67,12 @@ class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         // before super, because that's where hilt builds the database and the player caches
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
-        // the folders a move to another drive left behind, cleared once nothing has them open
-        com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this)
         super.onCreate()
 
         AppLanguage.initialize(this)
         CrashHandler.install(this)
         com.mochyy.mochymusic.remote.SanitizedCrashReporter.install(this)
+        com.mochyy.mochymusic.core.device.LiteMode.initialize(this)
         com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.initialize(this)
 
         CipherDeobfuscator.initialize(this)
@@ -80,9 +80,31 @@ class App : Application(), SingletonImageLoader.Factory {
         if (BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "fast") {
             Timber.plant(Timber.DebugTree())
         }
+        if (BuildConfig.DEBUG) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .penaltyLog()
+                    .build()
+            )
+            android.os.StrictMode.setVmPolicy(
+                android.os.StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectActivityLeaks()
+                    .detectLeakedRegistrationObjects()
+                    .penaltyLog()
+                    .build()
+            )
+        }
 
         PreferencesCache.start(this, applicationScope)
-        com.mochyy.mochymusic.utils.NotRecommended.init(this)
+        applicationScope.launch(Dispatchers.IO) {
+            // Leftover cache folder cleanup & NotRecommended prefs load off the main thread.
+            com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this@App)
+            com.mochyy.mochymusic.utils.NotRecommended.init(this@App)
+        }
 
         applicationScope.launch {
             initializeSettings()
@@ -160,6 +182,13 @@ class App : Application(), SingletonImageLoader.Factory {
 
     private suspend fun initializeSettings() {
         val settings = dataStore.data.first()
+        val perfMode = settings[PerformanceModeKey].toEnum(
+            defaultValue = com.mochyy.mochymusic.core.device.PerformanceMode.AUTO,
+        )
+        com.mochyy.mochymusic.core.device.LiteMode.setMode(perfMode)
+        com.mochyy.mochymusic.ui.utils.AppMotion.liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+        com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.refreshSnapshot(this)
+
         com.mochyy.mochymusic.utils.OfflineMode.set(settings[OfflineModeKey] ?: false)
         com.mochyy.mochymusic.utils.DataSaver.attach(this)
         val locale = AppLanguage.systemLocale(this)
@@ -186,15 +215,24 @@ class App : Application(), SingletonImageLoader.Factory {
         YouTube.ipVersion = settings[IpVersionKey]?.toEnum(defaultValue = IpVersion.AUTO) ?: IpVersion.AUTO
 
         if (settings[LegacyChannelsCleanedKey] != true) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = getSystemService(NotificationManager::class.java)
-                nm?.deleteNotificationChannel("updates")
-            }
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.deleteNotificationChannel("updates")
             dataStore.edit { it[LegacyChannelsCleanedKey] = true }
         }
     }
 
     private fun observeSettingsChanges() {
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { it[PerformanceModeKey].toEnum(defaultValue = com.mochyy.mochymusic.core.device.PerformanceMode.AUTO) }
+                .distinctUntilChanged()
+                .collect { mode ->
+                    com.mochyy.mochymusic.core.device.LiteMode.setMode(mode)
+                    com.mochyy.mochymusic.ui.utils.AppMotion.liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+                    com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.refreshSnapshot(this@App)
+                }
+        }
+
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
                 .map { it[OfflineModeKey] ?: false }
@@ -287,13 +325,30 @@ class App : Application(), SingletonImageLoader.Factory {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.onAppVisibilityChanged(this, false)
-            SingletonImageLoader.get(this).memoryCache?.let { cache -> cache.trimToSize(cache.size / 4) }
+            com.mochyy.mochymusic.ui.component.BlurEffectCache.clear()
+            SingletonImageLoader.get(this).memoryCache?.let { cache ->
+                if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled) {
+                    cache.clear()
+                } else {
+                    cache.trimToSize(cache.size / 4)
+                }
+            }
+        } else if (
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.onLowMemorySignal(this)
+            com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache.trimOnLowMemory()
+            com.mochyy.mochymusic.ui.player.CanvasArtworkPlaybackCache.clear()
+            com.mochyy.mochymusic.ui.component.BlurEffectCache.clear()
+            SingletonImageLoader.get(this).memoryCache?.clear()
         } else if (
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
             com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.onLowMemorySignal(this)
             com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache.trimOnLowMemory()
+            com.mochyy.mochymusic.ui.component.BlurEffectCache.clear()
             SingletonImageLoader.get(this).memoryCache?.let { cache -> cache.trimToSize(cache.size / 3) }
         }
     }
@@ -302,20 +357,30 @@ class App : Application(), SingletonImageLoader.Factory {
         super.onLowMemory()
         com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.onLowMemorySignal(this)
         com.mochyy.mochymusic.ui.player.LivingArtworkPaletteCache.trimOnLowMemory()
+        com.mochyy.mochymusic.ui.player.CanvasArtworkPlaybackCache.clear()
+        com.mochyy.mochymusic.ui.component.BlurEffectCache.clear()
         SingletonImageLoader.get(this).memoryCache?.clear()
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = PreferencesCache.current(dataStore)[MaxImageCacheSizeKey] ?: 512
-        val memoryCachePercent = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled ||
+            com.mochyy.mochymusic.core.device.isLowEndDevice(this)
+        val cacheSize = PreferencesCache.current(dataStore)[MaxImageCacheSizeKey]
+            ?: if (liteMode) 128 else 512
+        val profilePercent = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager
             .renderingProfile.value.coilMemoryCachePercent
+        val memoryCachePercent = if (liteMode) minOf(profilePercent, 0.15) else profilePercent
         return ImageLoader.Builder(this).apply {
             components {
                 add(SvgDecoder.Factory())
             }
-            // covers ease in quickly as they arrive; coil skips the fade for ones already in memory, so scrolling back never flickers
-            crossfade(180)
-            allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            // covers ease in quickly as they arrive; lite mode shortens fades and uses RGB_565 + inexact sizing
+            crossfade(if (liteMode) 80 else 180)
+            allowHardware(true)
+            if (liteMode) {
+                bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                precision(coil3.size.Precision.INEXACT)
+            }
             memoryCachePolicy(CachePolicy.ENABLED)
 
             memoryCache {

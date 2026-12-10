@@ -308,11 +308,7 @@ class LivingWallpaperService : WallpaperService() {
 
             var canvas: android.graphics.Canvas? = null
             try {
-                canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    holder.lockHardwareCanvas()
-                } else {
-                    holder.lockCanvas()
-                }
+                canvas = holder.lockHardwareCanvas()
                 if (canvas != null) {
                     if (!settings.enabled) {
                         canvas.drawColor(android.graphics.Color.BLACK)

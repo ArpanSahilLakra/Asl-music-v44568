@@ -208,6 +208,8 @@ sealed class HomeSection(val id: String) {
     data class HomePageSection(val index: Int, val title: String) : HomeSection("home_page_section_${index}_$title")
 }
 
+private const val LITE_MODE_SECTION_ITEM_LIMIT = 12
+
 /** a Home row that fades and slides up the first time it scrolls into view */
 private fun LazyListScope.homeItem(
     key: String,
@@ -216,8 +218,13 @@ private fun LazyListScope.homeItem(
     content: @Composable () -> Unit,
 ) {
     item(key = key, contentType = contentType) {
-        Box(modifier = Modifier.revealOnAppear(key, revealSeen, cascade = true)) {
+        val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+        if (liteMode) {
             content()
+        } else {
+            Box(modifier = Modifier.revealOnAppear(key, revealSeen, cascade = true)) {
+                content()
+            }
         }
     }
 }
@@ -225,14 +232,22 @@ private fun LazyListScope.homeItem(
 // a row scrolling into view prefetches 2 cards by default, but 3 to 4 are showing, so the rest composed in the frame that revealed them
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun rememberCardRowState(): LazyListState =
-    rememberLazyListState(prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) })
+private fun rememberCardRowState(): LazyListState {
+    val prefetchCount = if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled) 2 else 4
+    return rememberLazyListState(
+        prefetchStrategy = remember(prefetchCount) { LazyListPrefetchStrategy(nestedPrefetchItemCount = prefetchCount) }
+    )
+}
 
 // same for the song grids, which show about two columns of three rows
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun rememberTrackGridState(): LazyGridState =
-    rememberLazyGridState(prefetchStrategy = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 6) })
+private fun rememberTrackGridState(): LazyGridState {
+    val prefetchCount = if (com.mochyy.mochymusic.core.device.LiteMode.isEnabled) 3 else 6
+    return rememberLazyGridState(
+        prefetchStrategy = remember(prefetchCount) { LazyGridPrefetchStrategy(nestedPrefetchItemCount = prefetchCount) }
+    )
+}
 
 /** a horizontally scrolling row of cards, lined up with the section title. cards cascade in once. */
 @Composable
@@ -243,11 +258,13 @@ private fun <T> HomeCardRow(
     key: (T) -> Any,
     content: @Composable (T) -> Unit,
 ) {
-    val isLowEnd = remember {
-        val hw = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager.hardwareSnapshot.value
-        hw.ramTier == com.mochyy.mochymusic.core.device.PhysicalRamTier.RAM_LOW ||
-            hw.isLowMemory ||
-            hw.isBatterySaverActive
+    val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+    val displayItems = remember(items, liteMode) {
+        if (liteMode && items.size > LITE_MODE_SECTION_ITEM_LIMIT) {
+            items.take(LITE_MODE_SECTION_ITEM_LIMIT)
+        } else {
+            items
+        }
     }
     LazyRow(
         state = rememberCardRowState(),
@@ -255,12 +272,12 @@ private fun <T> HomeCardRow(
         horizontalArrangement = Arrangement.spacedBy(HomeCardSpacing),
     ) {
         itemsIndexed(
-            items = items,
+            items = displayItems,
             key = { _, item -> key(item) },
             contentType = { _, _ -> "home_card" },
         ) { index, item ->
             Box(
-                modifier = if (isLowEnd) {
+                modifier = if (liteMode) {
                     Modifier
                 } else {
                     Modifier.revealOnAppear(
@@ -287,23 +304,31 @@ private fun <T> HomeTrackGrid(
     key: (Int, T) -> Any,
     content: @Composable (index: Int, item: T) -> Unit,
 ) {
-    val rows = min(3, items.size)
+    val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
+    val displayItems = remember(items, liteMode) {
+        if (liteMode && items.size > LITE_MODE_SECTION_ITEM_LIMIT) {
+            items.take(LITE_MODE_SECTION_ITEM_LIMIT)
+        } else {
+            items
+        }
+    }
+    val rows = min(3, displayItems.size)
     val snapLayoutInfoProvider = remember(state) {
         SnapLayoutInfoProvider(lazyGridState = state, positionInLayout = { _, _ -> 0f })
     }
     LazyHorizontalGrid(
         state = state,
-        rows = GridCells.Fixed(rows),
+        rows = GridCells.Fixed(rows.coerceAtLeast(1)),
         flingBehavior = rememberSnapFlingBehavior(snapLayoutInfoProvider),
         contentPadding = PaddingValues(horizontal = HomeContentInset),
         horizontalArrangement = Arrangement.spacedBy(39.dp),
         verticalArrangement = Arrangement.spacedBy(rowSpacing),
         modifier = Modifier
             .fillMaxWidth()
-            .height(homeRowHeight() * rows + rowSpacing * (rows - 1)),
+            .height(homeRowHeight() * rows + rowSpacing * (rows - 1).coerceAtLeast(0)),
     ) {
         itemsIndexed(
-            items = items,
+            items = displayItems,
             key = key,
             contentType = { _, _ -> "home_track" },
         ) { index, item ->
