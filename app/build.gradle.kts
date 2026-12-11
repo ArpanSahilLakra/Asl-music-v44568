@@ -16,8 +16,8 @@ android {
         applicationId = "com.mochyy.mochymusic"
         minSdk = 28
         targetSdk = 36
-        versionCode = 92
-        versionName = "1.4.0"
+        versionCode = 93
+        versionName = "1.4.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -106,6 +106,10 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
 

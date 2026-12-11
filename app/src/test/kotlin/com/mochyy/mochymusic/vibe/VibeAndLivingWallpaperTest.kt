@@ -143,7 +143,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Rainy Seed",
                 artist = "Seed Artist",
                 album = "Seed Album",
-                moodKeywords = setOf("melancholic", "rainy", "dreamy"),
+                moodKeywords = listOf("melancholic", "rainy", "dreamy"),
                 estimatedEnergy = 30,
             ),
             // Exact mood & atmosphere match from different artist
@@ -152,9 +152,9 @@ class VibeAndLivingWallpaperTest {
                 title = "Midnight Rain Melancholy",
                 artist = "Luna Shade",
                 album = "Blue Hours",
-                moodKeywords = setOf("melancholic", "dreamy", "rainy", "late", "night"),
+                moodKeywords = listOf("melancholic", "dreamy", "rainy", "late", "night"),
                 estimatedEnergy = 32,
-                estimatedBpm = 70,
+                estimatedTempo = TempoPreference.SLOW,
             ),
             // Duplicate song ID should never appear twice
             VibeCandidateTrack(
@@ -162,7 +162,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Midnight Rain Melancholy (Dup)",
                 artist = "Luna Shade",
                 album = "Blue Hours",
-                moodKeywords = setOf("melancholic", "rainy"),
+                moodKeywords = listOf("melancholic", "rainy"),
                 estimatedEnergy = 32,
             ),
             // High user history affinity track from favorite artist, weaker mood match
@@ -171,9 +171,9 @@ class VibeAndLivingWallpaperTest {
                 title = "Bright Highway",
                 artist = "Favorite Artist",
                 album = "Sunburst",
-                moodKeywords = setOf("bright", "highway"),
+                moodKeywords = listOf("bright", "highway"),
                 estimatedEnergy = 78,
-                estimatedBpm = 128,
+                estimatedTempo = TempoPreference.UPBEAT,
                 isLiked = true,
                 playCount = 25,
             ),
@@ -183,7 +183,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Rainy Window 1",
                 artist = "Repeat Artist",
                 album = "Same Album",
-                moodKeywords = setOf("melancholic", "rainy"),
+                moodKeywords = listOf("melancholic", "rainy"),
                 estimatedEnergy = 35,
             ),
             VibeCandidateTrack(
@@ -191,7 +191,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Rainy Window 2",
                 artist = "Repeat Artist",
                 album = "Same Album",
-                moodKeywords = setOf("melancholic", "rainy"),
+                moodKeywords = listOf("melancholic", "rainy"),
                 estimatedEnergy = 35,
             ),
             VibeCandidateTrack(
@@ -199,7 +199,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Rainy Window 3",
                 artist = "Repeat Artist",
                 album = "Other Album",
-                moodKeywords = setOf("melancholic", "rainy"),
+                moodKeywords = listOf("melancholic", "rainy"),
                 estimatedEnergy = 35,
             ),
             VibeCandidateTrack(
@@ -207,7 +207,7 @@ class VibeAndLivingWallpaperTest {
                 title = "Rainy Window 4",
                 artist = "Repeat Artist",
                 album = "Third Album",
-                moodKeywords = setOf("melancholic", "rainy"),
+                moodKeywords = listOf("melancholic", "rainy"),
                 estimatedEnergy = 35,
             ),
         )
@@ -236,14 +236,16 @@ class VibeAndLivingWallpaperTest {
         assertTrue("Max 1 song per album enforced", sameAlbumCount <= 1)
         assertTrue("Max 2 songs per artist enforced", repeatArtistCount <= 2)
 
-        // Heavy userHistoryAffinity weight shifts ranking toward Favorite Artist
+        // Heavy userListeningPreference weight shifts ranking toward Favorite Artist
         val historyHeavyWeights = VibeRankingWeights(
-            emotionalMood = 0.05f,
-            energyCompatibility = 0.05f,
+            moodSimilarity = 0.05f,
+            energySimilarity = 0.05f,
+            emotionalIntensity = 0.05f,
             tempoCompatibility = 0.05f,
-            atmosphereMatch = 0.05f,
-            userHistoryAffinity = 0.75f,
-            diversityBoost = 0.05f,
+            atmosphereSimilarity = 0.05f,
+            genreCompatibility = 0.02f,
+            languagePreference = 0.03f,
+            userListeningPreference = 0.70f,
         )
         val historyRanked = VibeRecommendationRepository.rankCandidates(
             profile = profile,

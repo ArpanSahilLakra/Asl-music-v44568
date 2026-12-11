@@ -34,7 +34,6 @@ import com.mochyy.mochymusic.constants.ProfilePicUriKey
 import com.mochyy.mochymusic.constants.UsernameKey
 import com.mochyy.mochymusic.di.ApplicationScope
 import com.mochyy.mochymusic.firebase.CloudSyncRepository
-import com.mochyy.mochymusic.remote.RemoteConfigRepository
 import com.mochyy.mochymusic.utils.dataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -77,9 +76,9 @@ sealed interface SignInResult {
 class AccountManager @Inject constructor(
     @ApplicationContext private val context: Context,
     @ApplicationScope private val scope: CoroutineScope,
-    private val remoteConfigRepository: RemoteConfigRepository,
     private val firebaseAuth: FirebaseAuth,
     private val cloudSyncRepository: CloudSyncRepository,
+    private val developerAccountLinkManager: DeveloperAccountLinkManager,
 ) {
     private val _accountState = MutableStateFlow<AccountState>(AccountState.Guest)
     val accountState: StateFlow<AccountState> = _accountState.asStateFlow()
@@ -239,7 +238,7 @@ class AccountManager @Inject constructor(
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
                 val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                completeGoogleAndFirebaseSignIn(googleCredential) is SignInResult.Success
+                completeGoogleAndFirebaseSignIn(googleCredential, fromInteractiveSignIn = false) is SignInResult.Success
             } else {
                 false
             }
@@ -302,11 +301,12 @@ class AccountManager @Inject constructor(
             return SignInResult.Error(context.getString(R.string.account_sign_in_failed))
         }
 
-        return completeGoogleAndFirebaseSignIn(googleCredential)
+        return completeGoogleAndFirebaseSignIn(googleCredential, fromInteractiveSignIn = true)
     }
 
     private suspend fun completeGoogleAndFirebaseSignIn(
         googleCredential: GoogleIdTokenCredential,
+        fromInteractiveSignIn: Boolean,
     ): SignInResult {
         val idToken = googleCredential.idToken.trim()
         if (idToken.isEmpty()) {
@@ -388,8 +388,11 @@ class AccountManager @Inject constructor(
             }
         }
 
-        // Send ID token with the next heartbeat so the server verifies it and links name/email.
-        remoteConfigRepository.setPendingGoogleIdToken(idToken, triggerHeartbeat = true)
+        // Notify developer account link manager only after interactive sign-in with user consent.
+        // Never sends the Firebase/Google ID token, UID, or photo URL to Supabase.
+        if (fromInteractiveSignIn) {
+            developerAccountLinkManager.onSignedInWithConsent()
+        }
 
         // Kick off initial two-way Firestore cloud sync in the background.
         scope.launch(Dispatchers.IO) {
@@ -405,7 +408,6 @@ class AccountManager @Inject constructor(
      */
     suspend fun signOut(activityOrAppContext: Context = context) = withContext(NonCancellable) {
         val previousState = _accountState.value as? AccountState.SignedIn
-        val previousToken = currentIdToken
         currentIdToken = null
 
         // Reset Firestore sync UI state before tearing down Firebase Auth.
@@ -418,8 +420,6 @@ class AccountManager @Inject constructor(
         }.onFailure { err ->
             Timber.tag(TAG).w(err, "Firebase signOut failed")
         }
-
-        remoteConfigRepository.setPendingGoogleIdToken(null, triggerHeartbeat = false)
 
         withContext(Dispatchers.IO) {
             runCatching {
@@ -454,11 +454,8 @@ class AccountManager @Inject constructor(
             Timber.tag(TAG).d("clearCredentialState skipped: %s", err.javaClass.simpleName)
         }
 
-        // Ask backend Edge Function to clear linked name/email for this device.
-        remoteConfigRepository.unlinkGoogleAccount(
-            expectedGoogleUserId = previousState?.googleUserId,
-            idToken = previousToken,
-        )
+        // Unlink name & email in Supabase via unlink_account RPC (queues pending-unlink if offline).
+        developerAccountLinkManager.onSignedOutOrAccountDeleted()
     }
 
     private fun parseJwtClaimsSafely(idToken: String): JSONObject? {

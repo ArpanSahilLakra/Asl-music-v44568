@@ -659,4 +659,12 @@
     <string name="cloud_sync_last_synced">Last synced: %1$s</string>
     <string name="cloud_sync_never">Not synced yet</string>
     <string name="cloud_sync_completed_summary">Synced %1$d playlists &amp; %2$d favorites</string>
+
+    <!-- Developer Name & Email Sharing Notice & Settings Switch -->
+    <string name="share_account_dialog_title">Share your name and email?</string>
+    <string name="share_account_dialog_body">If you sign in, the app developer can see your Google name and email address in an admin screen. This is used for support and to stop abuse. Nothing else from your Google account is shared, and you can turn this off any time in Settings.</string>
+    <string name="share_account_dialog_continue">Continue</string>
+    <string name="share_account_dialog_cancel">Cancel</string>
+    <string name="share_account_switch_title">Share my name and email with the developer</string>
+    <string name="share_account_switch_subtitle">The developer can see your Google name and email to help with support and to stop abuse.</string>
 </resources>

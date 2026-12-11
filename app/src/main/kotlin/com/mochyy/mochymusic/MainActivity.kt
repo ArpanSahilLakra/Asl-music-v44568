@@ -299,6 +299,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var cloudSyncRepository: com.mochyy.mochymusic.firebase.CloudSyncRepository
 
+    @Inject
+    lateinit var developerAccountLinkManager: com.mochyy.mochymusic.account.DeveloperAccountLinkManager
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
 
@@ -927,6 +930,7 @@ class MainActivity : ComponentActivity() {
                     com.mochyy.mochymusic.account.LocalAccountManager provides accountManager,
                     com.mochyy.mochymusic.backup.LocalDriveBackupManager provides driveBackupManager,
                     com.mochyy.mochymusic.firebase.LocalCloudSyncRepository provides cloudSyncRepository,
+                    com.mochyy.mochymusic.account.LocalDeveloperAccountLinkManager provides developerAccountLinkManager,
                 ) {
                     com.mochyy.mochymusic.ui.component.PopupSheetHost(
                         states = listOf(

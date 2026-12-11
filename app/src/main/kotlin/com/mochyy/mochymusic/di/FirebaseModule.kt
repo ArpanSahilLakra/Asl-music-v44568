@@ -1,6 +1,7 @@
 package com.mochyy.mochymusic.di
 
 import android.content.Context
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.mochyy.mochymusic.R
@@ -15,19 +16,32 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object FirebaseModule {
 
+    private fun ensureFirebaseInitialized(context: Context): FirebaseApp {
+        return FirebaseApp.getApps(context).firstOrNull()
+            ?: requireNotNull(FirebaseApp.initializeApp(context)) {
+                "Failed to initialize default FirebaseApp; verify google-services.json."
+            }
+    }
+
     @Provides
     @Singleton
-    fun provideFirebaseAuth(): FirebaseAuth = FirebaseAuth.getInstance()
+    fun provideFirebaseAuth(
+        @ApplicationContext context: Context,
+    ): FirebaseAuth {
+        val app = ensureFirebaseInitialized(context)
+        return FirebaseAuth.getInstance(app)
+    }
 
     @Provides
     @Singleton
     fun provideFirebaseFirestore(
         @ApplicationContext context: Context,
     ): FirebaseFirestore {
+        val app = ensureFirebaseInitialized(context)
         val databaseId = context.getString(R.string.firestore_database_id).trim()
         require(databaseId.isNotEmpty()) {
             "firestore_database_id resource is empty; run Firebase provisioning first."
         }
-        return FirebaseFirestore.getInstance(databaseId)
+        return FirebaseFirestore.getInstance(app, databaseId)
     }
 }

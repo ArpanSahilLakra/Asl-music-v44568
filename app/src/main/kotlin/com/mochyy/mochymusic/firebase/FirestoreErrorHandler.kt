@@ -25,9 +25,8 @@ fun buildFirestoreErrorJson(
             put(
                 JSONObject().apply {
                     put("providerId", profile.providerId)
-                    put("displayName", profile.displayName ?: JSONObject.NULL)
-                    put("email", profile.email ?: JSONObject.NULL)
-                    put("photoUrl", profile.photoUrl?.toString() ?: JSONObject.NULL)
+                    put("hasDisplayName", !profile.displayName.isNullOrBlank())
+                    put("hasEmail", !profile.email.isNullOrBlank())
                 },
             )
         }
@@ -41,7 +40,7 @@ fun buildFirestoreErrorJson(
             "authInfo",
             JSONObject().apply {
                 put("userId", user?.uid ?: JSONObject.NULL)
-                put("email", user?.email ?: JSONObject.NULL)
+                put("hasEmail", !user?.email.isNullOrBlank())
                 put("emailVerified", user?.isEmailVerified ?: false)
                 put("isAnonymous", user?.isAnonymous ?: false)
                 put("tenantId", user?.tenantId ?: JSONObject.NULL)

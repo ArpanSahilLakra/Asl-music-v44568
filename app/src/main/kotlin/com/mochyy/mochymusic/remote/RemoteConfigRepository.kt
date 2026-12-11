@@ -125,6 +125,12 @@ class RemoteConfigRepository @Inject constructor(
     private val _shortUserId = MutableStateFlow("")
     val shortUserId: StateFlow<String> = _shortUserId.asStateFlow()
 
+    private val _heartbeatSucceededInSession = MutableStateFlow(false)
+    val heartbeatSucceededInSession: StateFlow<Boolean> = _heartbeatSucceededInSession.asStateFlow()
+
+    private val _heartbeatSuccessCount = MutableStateFlow(0)
+    val heartbeatSuccessCount: StateFlow<Int> = _heartbeatSuccessCount.asStateFlow()
+
     private val _pendingDirectMessages = MutableStateFlow<List<RemoteDirectMessage>>(emptyList())
     val pendingDirectMessages: StateFlow<List<RemoteDirectMessage>> = _pendingDirectMessages.asStateFlow()
 
@@ -305,6 +311,11 @@ class RemoteConfigRepository @Inject constructor(
         _privacyConsentLoaded.value = true
         _interstitialStateLoaded.value = true
     }
+
+    /**
+     * Returns the exact same hashed `user_id` used by the heartbeat RPC.
+     */
+    suspend fun getHeartbeatUserId(): String = ensureUserIdComputed()
 
     /**
      * Computes `user_id` = lowercase hex SHA-256 of `"aslbeats:" + ANDROID_ID` (64 chars).
@@ -605,6 +616,9 @@ class RemoteConfigRepository @Inject constructor(
                     }
                 }
             }
+
+            _heartbeatSucceededInSession.value = true
+            _heartbeatSuccessCount.value = _heartbeatSuccessCount.value + 1
 
             retryPendingMessageAcks()
             true

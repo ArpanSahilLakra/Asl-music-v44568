@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +55,8 @@ import coil3.compose.SubcomposeAsyncImage
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.account.AccountState
 import com.mochyy.mochymusic.account.LocalAccountManager
+import com.mochyy.mochymusic.account.LocalDeveloperAccountLinkManager
+import com.mochyy.mochymusic.account.ShareAccountConsentDialog
 import com.mochyy.mochymusic.account.SignInResult
 import com.mochyy.mochymusic.backup.LocalDriveBackupManager
 import com.mochyy.mochymusic.firebase.CloudSyncRepository
@@ -75,12 +78,59 @@ fun AccountSettingsScreen(
     val accountManager = LocalAccountManager.current
     val driveBackupManager = LocalDriveBackupManager.current
     val cloudSyncRepository = LocalCloudSyncRepository.current
+    val developerAccountLinkManager = LocalDeveloperAccountLinkManager.current
 
     val accountState = accountManager?.accountState?.collectAsStateWithLifecycle()?.value ?: AccountState.Guest
     val firebaseUser = accountManager?.firebaseUser?.collectAsStateWithLifecycle()?.value
+    val shareWithDeveloper = developerAccountLinkManager?.shareWithDeveloper?.collectAsStateWithLifecycle()?.value ?: true
 
     var isWorking by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingSignInIsReconnect by remember { mutableStateOf<Boolean?>(null) }
+
+    val startGoogleSignIn: (Boolean) -> Unit = { isReconnect ->
+        if (!isWorking && accountManager != null) {
+            isWorking = true
+            statusMessage = null
+            scope.launch {
+                when (val result = accountManager.signInWithGoogle(context)) {
+                    is SignInResult.Success -> {
+                        isWorking = false
+                        if (isReconnect) {
+                            TopToaster.show(context.getString(R.string.firebase_auth_connected_badge))
+                        } else {
+                            TopToaster.show(
+                                result.state.displayName.ifBlank {
+                                    context.getString(R.string.account_signed_in_as)
+                                },
+                            )
+                            driveBackupManager?.checkFreshInstallBackupSilently()
+                        }
+                    }
+                    SignInResult.Cancelled -> {
+                        isWorking = false
+                        statusMessage = context.getString(R.string.account_sign_in_cancelled)
+                    }
+                    is SignInResult.Error -> {
+                        isWorking = false
+                        statusMessage = result.message
+                    }
+                }
+            }
+        }
+    }
+
+    pendingSignInIsReconnect?.let { isReconnect ->
+        ShareAccountConsentDialog(
+            onContinue = {
+                pendingSignInIsReconnect = null
+                startGoogleSignIn(isReconnect)
+            },
+            onCancel = {
+                pendingSignInIsReconnect = null
+            },
+        )
+    }
 
     val cardContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val subtleContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -193,24 +243,7 @@ fun AccountSettingsScreen(
                                     Button(
                                         onClick = {
                                             if (isWorking) return@Button
-                                            isWorking = true
-                                            statusMessage = null
-                                            scope.launch {
-                                                when (val result = accountManager.signInWithGoogle(context)) {
-                                                    is SignInResult.Success -> {
-                                                        isWorking = false
-                                                        TopToaster.show(context.getString(R.string.firebase_auth_connected_badge))
-                                                    }
-                                                    SignInResult.Cancelled -> {
-                                                        isWorking = false
-                                                        statusMessage = context.getString(R.string.account_sign_in_cancelled)
-                                                    }
-                                                    is SignInResult.Error -> {
-                                                        isWorking = false
-                                                        statusMessage = result.message
-                                                    }
-                                                }
-                                            }
+                                            pendingSignInIsReconnect = true
                                         },
                                         enabled = !isWorking,
                                         modifier = Modifier
@@ -240,12 +273,55 @@ fun AccountSettingsScreen(
                             }
                         }
 
-                        Text(
-                            text = stringResource(R.string.account_developer_notice),
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            color = onSurfaceVariant,
-                        )
+                        // Developer name & email sharing switch (on by default after sign-in)
+                        if (developerAccountLinkManager != null) {
+                            Surface(
+                                color = subtleContainerColor,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        developerAccountLinkManager.setShareWithDeveloper(!shareWithDeveloper)
+                                    },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.share_account_switch_title),
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.share_account_switch_subtitle),
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = onSurfaceVariant,
+                                            lineHeight = 16.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = shareWithDeveloper,
+                                        onCheckedChange = { checked ->
+                                            developerAccountLinkManager.setShareWithDeveloper(checked)
+                                        },
+                                        modifier = Modifier.testTag("share_developer_account_switch"),
+                                    )
+                                }
+                            }
+                        }
 
                         Text(
                             text = stringResource(R.string.account_sign_out_note),
@@ -332,25 +408,7 @@ fun AccountSettingsScreen(
                             Button(
                                 onClick = {
                                     if (isWorking) return@Button
-                                    isWorking = true
-                                    statusMessage = null
-                                    scope.launch {
-                                        when (val result = accountManager.signInWithGoogle(context)) {
-                                            is SignInResult.Success -> {
-                                                isWorking = false
-                                                TopToaster.show(result.state.displayName.ifBlank { context.getString(R.string.account_signed_in_as) })
-                                                driveBackupManager?.checkFreshInstallBackupSilently()
-                                            }
-                                            SignInResult.Cancelled -> {
-                                                isWorking = false
-                                                statusMessage = context.getString(R.string.account_sign_in_cancelled)
-                                            }
-                                            is SignInResult.Error -> {
-                                                isWorking = false
-                                                statusMessage = result.message
-                                            }
-                                        }
-                                    }
+                                    pendingSignInIsReconnect = false
                                 },
                                 enabled = !isWorking,
                                 modifier = Modifier

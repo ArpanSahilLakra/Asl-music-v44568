@@ -447,6 +447,39 @@ fun RemoteControlOverlayHost(
         !firstLaunchSignInHandled &&
         accountState is com.mochyy.mochymusic.account.AccountState.Guest
     ) {
+        var showShareConsentBeforeFirstLaunchSignIn by remember { mutableStateOf(false) }
+
+        if (showShareConsentBeforeFirstLaunchSignIn) {
+            com.mochyy.mochymusic.account.ShareAccountConsentDialog(
+                onContinue = {
+                    showShareConsentBeforeFirstLaunchSignIn = false
+                    if (isFirstLaunchSigningIn) return@ShareAccountConsentDialog
+                    isFirstLaunchSigningIn = true
+                    firstLaunchSignInError = null
+                    coroutineScope.launch {
+                        when (val result = accountManager.signInWithGoogle(context)) {
+                            is com.mochyy.mochymusic.account.SignInResult.Success -> {
+                                isFirstLaunchSigningIn = false
+                                driveBackupManager?.checkFreshInstallBackupSilently()
+                            }
+                            com.mochyy.mochymusic.account.SignInResult.Cancelled -> {
+                                isFirstLaunchSigningIn = false
+                                firstLaunchSignInError = context.getString(R.string.account_sign_in_cancelled)
+                            }
+                            is com.mochyy.mochymusic.account.SignInResult.Error -> {
+                                isFirstLaunchSigningIn = false
+                                firstLaunchSignInError = result.message
+                            }
+                        }
+                    }
+                },
+                onCancel = {
+                    showShareConsentBeforeFirstLaunchSignIn = false
+                },
+            )
+            return
+        }
+
         AlertDialog(
             onDismissRequest = {
                 if (!isFirstLaunchSigningIn) {
@@ -496,24 +529,7 @@ fun RemoteControlOverlayHost(
                 Button(
                     onClick = {
                         if (isFirstLaunchSigningIn) return@Button
-                        isFirstLaunchSigningIn = true
-                        firstLaunchSignInError = null
-                        coroutineScope.launch {
-                            when (val result = accountManager.signInWithGoogle(context)) {
-                                is com.mochyy.mochymusic.account.SignInResult.Success -> {
-                                    isFirstLaunchSigningIn = false
-                                    driveBackupManager?.checkFreshInstallBackupSilently()
-                                }
-                                com.mochyy.mochymusic.account.SignInResult.Cancelled -> {
-                                    isFirstLaunchSigningIn = false
-                                    firstLaunchSignInError = context.getString(R.string.account_sign_in_cancelled)
-                                }
-                                is com.mochyy.mochymusic.account.SignInResult.Error -> {
-                                    isFirstLaunchSigningIn = false
-                                    firstLaunchSignInError = result.message
-                                }
-                            }
-                        }
+                        showShareConsentBeforeFirstLaunchSignIn = true
                     },
                     enabled = !isFirstLaunchSigningIn,
                     modifier = Modifier.testTag("first_launch_google_sign_in_button"),
@@ -905,7 +921,7 @@ private fun PrivacyNoticeDialog(
         },
         text = {
             Text(
-                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse. If you sign in with Google, your name and email are shared with the app developer.",
+                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse. If you sign in with Google, your name and email are visible to the app developer for support.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
