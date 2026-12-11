@@ -123,6 +123,14 @@
 -dontwarn androidx.window.extensions.**
 -dontwarn androidx.window.sidecar.**
 -keep class com.mochyy.mochymusic.ai.** { *; }
+-keep class com.mochyy.mochymusic.account.** { *; }
+-keep class com.mochyy.mochymusic.backup.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class com.google.android.gms.auth.api.identity.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.recaptcha.**
 -dontwarn okhttp3.**

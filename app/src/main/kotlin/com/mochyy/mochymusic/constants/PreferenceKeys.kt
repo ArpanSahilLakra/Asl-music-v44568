@@ -975,6 +975,23 @@ val AccountEmailKey = stringPreferencesKey("accountEmail")
 val AccountChannelHandleKey = stringPreferencesKey("accountChannelHandle")
 val UseLoginForBrowse = booleanPreferencesKey("useLoginForBrowse")
 
+// Optional Google account sign-in (guest by default; distinct from YouTube Music InnerTube keys above)
+val AccountModeKey = stringPreferencesKey("googleAccountMode")
+val GoogleAccountNameKey = stringPreferencesKey("googleAccountName")
+val GoogleAccountEmailKey = stringPreferencesKey("googleAccountEmail")
+val AccountPhotoUrlKey = stringPreferencesKey("googleAccountPhotoUrl")
+val AccountUserIdKey = stringPreferencesKey("googleAccountUserId")
+val GoogleSignInPromptHandledKey = booleanPreferencesKey("googleSignInPromptHandled")
+
+// Private Google Drive appDataFolder backup state
+val DriveBackupEnabledKey = booleanPreferencesKey("driveBackupEnabled")
+val DriveBackupLastSuccessKey = longPreferencesKey("driveBackupLastSuccess")
+val DriveBackupLastErrorKey = stringPreferencesKey("driveBackupLastError")
+val DriveRestorePromptDismissedKey = booleanPreferencesKey("driveRestorePromptDismissed")
+
+// One-time startup check to ensure only a single launcher alias is enabled
+val LauncherIconCleanupDoneKey = booleanPreferencesKey("launcherIconCleanupDone")
+
 val LanguageCodeToName =
     mapOf(
         "af" to "Afrikaans",

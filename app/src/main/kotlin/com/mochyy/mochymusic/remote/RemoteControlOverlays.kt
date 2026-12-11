@@ -136,6 +136,17 @@ fun RemoteControlOverlayHost(
     val pendingDirectMessages by repository.pendingDirectMessages.collectAsState()
     val isPlaying by repository.isPlaying.collectAsState()
     val interstitialStateLoaded by repository.interstitialStateLoaded.collectAsState()
+    val accountManager = com.mochyy.mochymusic.account.LocalAccountManager.current
+    val driveBackupManager = com.mochyy.mochymusic.backup.LocalDriveBackupManager.current
+    val accountState = accountManager?.accountState?.collectAsState()?.value
+        ?: com.mochyy.mochymusic.account.AccountState.Guest
+    val accountLoaded = accountManager?.isLoaded?.collectAsState()?.value ?: true
+    val firstLaunchSignInHandled = accountManager?.isFirstLaunchPromptHandled?.collectAsState()?.value ?: true
+    val freshInstallBackupOffer = driveBackupManager?.freshInstallBackupOffer?.collectAsState()?.value
+    var isFirstLaunchSigningIn by remember { mutableStateOf(false) }
+    var firstLaunchSignInError by remember { mutableStateOf<String?>(null) }
+    var confirmingFreshInstallRestore by remember { mutableStateOf(false) }
+    var isRestoringFreshInstall by remember { mutableStateOf(false) }
     var activeInterstitialAd by remember { mutableStateOf<RemoteCustomAd?>(null) }
     var setupDismissedThisSession by remember { mutableStateOf(false) }
     val firstRunSetupCompleted by androidx.compose.runtime.produceState<Boolean?>(
@@ -426,6 +437,220 @@ fun RemoteControlOverlayHost(
         return
     }
 
+    // Priority 4.75: Optional Google Sign-In prompt (shown once right after FirstRunSetupOverlay)
+    if (
+        privacyConsentLoaded &&
+        privacyConsentAccepted &&
+        accountManager != null &&
+        accountManager.isGoogleSignInConfigured &&
+        accountLoaded &&
+        !firstLaunchSignInHandled &&
+        accountState is com.mochyy.mochymusic.account.AccountState.Guest
+    ) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isFirstLaunchSigningIn) {
+                    firstLaunchSignInError = null
+                    accountManager.markContinueAsGuest()
+                }
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = !isFirstLaunchSigningIn,
+                dismissOnClickOutside = !isFirstLaunchSigningIn,
+            ),
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.account),
+                    contentDescription = stringResource(R.string.account_first_launch_title),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.account_first_launch_title),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.account_first_launch_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.account_developer_notice),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!firstLaunchSignInError.isNullOrBlank()) {
+                        Text(
+                            text = firstLaunchSignInError.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isFirstLaunchSigningIn) return@Button
+                        isFirstLaunchSigningIn = true
+                        firstLaunchSignInError = null
+                        coroutineScope.launch {
+                            when (val result = accountManager.signInWithGoogle(context)) {
+                                is com.mochyy.mochymusic.account.SignInResult.Success -> {
+                                    isFirstLaunchSigningIn = false
+                                    driveBackupManager?.checkFreshInstallBackupSilently()
+                                }
+                                com.mochyy.mochymusic.account.SignInResult.Cancelled -> {
+                                    isFirstLaunchSigningIn = false
+                                    firstLaunchSignInError = context.getString(R.string.account_sign_in_cancelled)
+                                }
+                                is com.mochyy.mochymusic.account.SignInResult.Error -> {
+                                    isFirstLaunchSigningIn = false
+                                    firstLaunchSignInError = result.message
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isFirstLaunchSigningIn,
+                    modifier = Modifier.testTag("first_launch_google_sign_in_button"),
+                ) {
+                    if (isFirstLaunchSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.account_signing_in))
+                    } else {
+                        Text(stringResource(R.string.account_sign_in_google))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        firstLaunchSignInError = null
+                        accountManager.markContinueAsGuest()
+                    },
+                    enabled = !isFirstLaunchSigningIn,
+                    modifier = Modifier.testTag("first_launch_continue_guest_button"),
+                ) {
+                    Text(stringResource(R.string.account_continue_guest))
+                }
+            },
+        )
+        return
+    }
+
+    // Priority 4.85: Fresh-install Google Drive backup found after sign-in
+    if (freshInstallBackupOffer != null && driveBackupManager != null) {
+        if (confirmingFreshInstallRestore) {
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isRestoringFreshInstall) confirmingFreshInstallRestore = false
+                },
+                title = {
+                    Text(
+                        text = stringResource(R.string.drive_backup_restore_confirm_title),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.drive_backup_restore_confirm_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (isRestoringFreshInstall) return@Button
+                            isRestoringFreshInstall = true
+                            coroutineScope.launch {
+                                val res = driveBackupManager.restoreFromDrive(context, freshInstallBackupOffer.id)
+                                isRestoringFreshInstall = false
+                                confirmingFreshInstallRestore = false
+                                if (res is com.mochyy.mochymusic.backup.DriveBackupOpResult.Error) {
+                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = !isRestoringFreshInstall,
+                        modifier = Modifier.testTag("fresh_install_restore_confirm_button"),
+                    ) {
+                        if (isRestoringFreshInstall) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.drive_backup_restoring))
+                        } else {
+                            Text(stringResource(R.string.drive_backup_action_restore))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { confirmingFreshInstallRestore = false },
+                        enabled = !isRestoringFreshInstall,
+                        modifier = Modifier.testTag("fresh_install_restore_back_button"),
+                    ) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { driveBackupManager.dismissFreshInstallOfferPermanently() },
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.cloud),
+                        contentDescription = stringResource(R.string.drive_backup_fresh_install_title),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                title = {
+                    Text(
+                        text = stringResource(R.string.drive_backup_fresh_install_title),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.drive_backup_fresh_install_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { confirmingFreshInstallRestore = true },
+                        modifier = Modifier.testTag("fresh_install_restore_button"),
+                    ) {
+                        Text(stringResource(R.string.drive_backup_action_restore))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { driveBackupManager.dismissFreshInstallOfferPermanently() },
+                        modifier = Modifier.testTag("fresh_install_not_now_button"),
+                    ) {
+                        Text(stringResource(R.string.drive_backup_action_not_now))
+                    }
+                },
+            )
+        }
+        return
+    }
+
     // Priority 5: Direct messages from heartbeat reply (shown once each; OK calls mark_message_read)
     val directMessage = pendingDirectMessages.firstOrNull()
     if (privacyConsentAccepted && directMessage != null) {
@@ -680,7 +905,7 @@ private fun PrivacyNoticeDialog(
         },
         text = {
             Text(
-                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse.",
+                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse. If you sign in with Google, your name and email are shared with the app developer.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -1,0 +1,109 @@
+{
+  "databaseId": "ai-studio-android-appclone-083b0388-f5be-4396-8c33-60b6c81c6138",
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile document for ASL Beats cloud sync.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name (max 120 chars)." },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL (max 1024 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": ["userId", "displayName", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "CloudPlaylist": {
+      "title": "CloudPlaylist",
+      "description": "User playlist synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Playlist name (1-160 chars)." },
+        "description": { "type": "string", "description": "Optional playlist description (0-500 chars)." },
+        "thumbnailUrl": { "type": "string", "description": "Optional cover image URL (0-1024 chars)." },
+        "browseId": { "type": "string", "description": "Optional remote browse ID (0-128 chars)." },
+        "songIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Ordered list of song IDs in the playlist (max 500)."
+        },
+        "songCount": { "type": "integer", "description": "Number of songs in the playlist (0-500)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": ["userId", "name", "description", "thumbnailUrl", "browseId", "songIds", "songCount", "createdAt", "updatedAt"]
+    },
+    "CloudFavoriteSong": {
+      "title": "CloudFavoriteSong",
+      "description": "Liked/favorite song synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "songId": { "type": "string", "description": "Track identifier matching document ID." },
+        "title": { "type": "string", "description": "Track title (1-256 chars)." },
+        "artistName": { "type": "string", "description": "Artist display string (0-256 chars)." },
+        "albumName": { "type": "string", "description": "Album title (0-256 chars)." },
+        "thumbnailUrl": { "type": "string", "description": "Track artwork URL (0-1024 chars)." },
+        "durationSec": { "type": "integer", "description": "Track duration in seconds (-1 to 86400)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": ["userId", "songId", "title", "artistName", "albumName", "thumbnailUrl", "durationSec", "createdAt", "updatedAt"]
+    },
+    "CloudUserSettings": {
+      "title": "CloudUserSettings",
+      "description": "Safe app preferences synced to Firestore (excludes API keys and credentials).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "darkMode": { "type": "string", "description": "Dark mode preference." },
+        "pureBlack": { "type": "boolean", "description": "Pure black AMOLED background toggle." },
+        "dynamicTheme": { "type": "boolean", "description": "Dynamic theme extraction toggle." },
+        "audioQuality": { "type": "string", "description": "Preferred audio quality tier." },
+        "performanceMode": { "type": "string", "description": "Low-end performance mode (AUTO/ON/OFF)." },
+        "showLyrics": { "type": "boolean", "description": "Show lyrics toggle." },
+        "audioNormalization": { "type": "boolean", "description": "Audio loudness normalization toggle." },
+        "skipSilence": { "type": "boolean", "description": "Skip silence toggle." },
+        "autoLoadMore": { "type": "boolean", "description": "Auto-load similar songs toggle." },
+        "dataSaver": { "type": "boolean", "description": "Data saver toggle." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": [
+        "userId",
+        "darkMode",
+        "pureBlack",
+        "dynamicTheme",
+        "audioQuality",
+        "performanceMode",
+        "showLyrics",
+        "audioNormalization",
+        "skipSilence",
+        "autoLoadMore",
+        "dataSaver",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-private user profile metadata."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/CloudPlaylist" },
+      "description": "Owner-private synced playlists."
+    },
+    "/users/{userId}/favorites/{songId}": {
+      "schema": { "$ref": "#/entities/CloudFavoriteSong" },
+      "description": "Owner-private synced liked/favorite songs."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudUserSettings" },
+      "description": "Owner-private synced app preferences (document ID: preferences)."
+    }
+  }
+}

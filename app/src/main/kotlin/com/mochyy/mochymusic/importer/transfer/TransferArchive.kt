@@ -17,7 +17,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.mochyy.mochymusic.constants.AccountChannelHandleKey
 import com.mochyy.mochymusic.constants.AccountEmailKey
+import com.mochyy.mochymusic.constants.AccountModeKey
 import com.mochyy.mochymusic.constants.AccountNameKey
+import com.mochyy.mochymusic.constants.AccountPhotoUrlKey
+import com.mochyy.mochymusic.constants.AccountUserIdKey
 import com.mochyy.mochymusic.constants.DataSyncIdKey
 import com.mochyy.mochymusic.constants.DiscordAccessTokenKey
 import com.mochyy.mochymusic.constants.DiscordLoginStateKey
@@ -25,12 +28,18 @@ import com.mochyy.mochymusic.constants.DiscordLoginVerifierKey
 import com.mochyy.mochymusic.constants.DiscordProfileKey
 import com.mochyy.mochymusic.constants.DiscordRefreshTokenKey
 import com.mochyy.mochymusic.constants.DiscordTokenExpiresAtKey
+import com.mochyy.mochymusic.constants.DriveBackupLastErrorKey
+import com.mochyy.mochymusic.constants.DriveBackupLastSuccessKey
+import com.mochyy.mochymusic.constants.DriveRestorePromptDismissedKey
 import com.mochyy.mochymusic.constants.EnableDiscordRPCKey
 import com.mochyy.mochymusic.constants.EnableLastFMScrobblingKey
 import com.mochyy.mochymusic.constants.EnableLibreFmScrobblingKey
+import com.mochyy.mochymusic.constants.GoogleAccountEmailKey
+import com.mochyy.mochymusic.constants.GoogleAccountNameKey
 import com.mochyy.mochymusic.constants.InnerTubeCookieKey
 import com.mochyy.mochymusic.constants.LastFMSessionKey
 import com.mochyy.mochymusic.constants.LastFMUsernameKey
+import com.mochyy.mochymusic.constants.LauncherIconCleanupDoneKey
 import com.mochyy.mochymusic.constants.LibreFmSessionKey
 import com.mochyy.mochymusic.constants.LibreFmUsernameKey
 import com.mochyy.mochymusic.constants.MonochromePlaybackApiTokenKey
@@ -71,6 +80,8 @@ internal object TransferArchive {
     // sign-ins and tokens stay behind, the new app signs in again instead of carrying them around in a zip
     val LoginKeys: Set<String> = setOf(
         InnerTubeCookieKey, VisitorDataKey, DataSyncIdKey, AccountNameKey, AccountEmailKey, AccountChannelHandleKey,
+        AccountModeKey, GoogleAccountNameKey, GoogleAccountEmailKey, AccountPhotoUrlKey, AccountUserIdKey,
+        DriveBackupLastSuccessKey, DriveBackupLastErrorKey, DriveRestorePromptDismissedKey, LauncherIconCleanupDoneKey,
         DiscordAccessTokenKey, DiscordRefreshTokenKey, DiscordTokenExpiresAtKey, DiscordLoginStateKey,
         DiscordLoginVerifierKey, DiscordProfileKey, EnableDiscordRPCKey,
         LastFMSessionKey, LastFMUsernameKey, EnableLastFMScrobblingKey,

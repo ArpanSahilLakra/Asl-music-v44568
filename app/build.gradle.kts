@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.secrets)
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -15,8 +16,46 @@ android {
         applicationId = "com.mochyy.mochymusic"
         minSdk = 28
         targetSdk = 36
-        versionCode = 90
-        versionName = "1.3.0"
+        versionCode = 92
+        versionName = "1.4.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
+        val webClientFromGoogleServices: String? = file("google-services.json")
+            .takeIf { it.isFile }
+            ?.let { gsFile ->
+                runCatching {
+                    val root = groovy.json.JsonSlurper().parse(gsFile) as? Map<*, *>
+                    val clients = root?.get("client") as? List<*> ?: return@runCatching null
+                    val matchingClient = clients.firstOrNull { entry ->
+                        val info = (entry as? Map<*, *>)?.get("client_info") as? Map<*, *>
+                        val androidInfo = info?.get("android_client_info") as? Map<*, *>
+                        androidInfo?.get("package_name") == "com.mochyy.mochymusic"
+                    } as? Map<*, *>
+                    val oauthClients = matchingClient?.get("oauth_client") as? List<*>
+                    oauthClients
+                        ?.mapNotNull { it as? Map<*, *> }
+                        ?.firstOrNull { (it["client_type"] as? Number)?.toInt() == 3 }
+                        ?.get("client_id") as? String
+                }.getOrNull()
+            }
+
+        val googleWebClientId = (
+            providers.gradleProperty("GOOGLE_WEB_CLIENT_ID").orNull?.takeIf { it.isNotBlank() }
+                ?: System.getenv("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+                ?: rootProject.file(".env").takeIf { it.isFile }?.useLines { lines ->
+                    lines.map { it.trim() }
+                        .firstOrNull { it.startsWith("GOOGLE_WEB_CLIENT_ID=") }
+                        ?.substringAfter("=")
+                        ?.trim()
+                        ?.trim('"')
+                        ?.takeIf { it.isNotBlank() }
+                }
+                ?: webClientFromGoogleServices?.takeIf { it.isNotBlank() }
+                ?: ""
+            ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
         manifestPlaceholders["discordRedirectScheme"] = "aslbeats"
 
@@ -26,6 +65,7 @@ android {
         }
         buildConfigField("boolean", "IS_NIGHTLY", "false")
         buildConfigField("String", "ARCHITECTURE", "\"universal\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("String", "LASTFM_API_KEY", "\"\"")
         buildConfigField("String", "LASTFM_SECRET", "\"\"")
         buildConfigField("String", "LIBREFM_API_KEY", "\"\"")
@@ -67,20 +107,12 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = true
-        }
-    }
 }
 
 secrets {
     propertiesFileName = ".env"
     defaultPropertiesFileName = ".env.example"
+    ignoreList.add("GOOGLE_WEB_CLIENT_ID")
 }
 
 kotlin {
@@ -164,9 +196,15 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.webkit)
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
     implementation(libs.firebase.appcheck.recaptcha)
     implementation(libs.firebase.appcheck.debug)
     implementation(libs.play.services.ads)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
+    implementation(libs.play.services.auth)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.room.testing)

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "881661946294",
+    "project_id": "com-example-streamapp-20143",
+    "storage_bucket": "com-example-streamapp-20143.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:881661946294:android:aa6601013f012bd8b9f917",
+        "android_client_info": {
+          "package_name": "com.mochyy.mochymusic"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "881661946294-9tkfbc1nt8in765nm6m8m9gct9k00fbi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.mochyy.mochymusic",
+            "certificate_hash": "c4c52bfc9deaad83ea671c447be6761c31baec3e"
+          }
+        },
+        {
+          "client_id": "881661946294-er14t6q7v3pu6u085mpotpkqcvc9gst8.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAN49IFgaciU8eWfiB-W4G_NSUD8G38NSo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "881661946294-er14t6q7v3pu6u085mpotpkqcvc9gst8.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

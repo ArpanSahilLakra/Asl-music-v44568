@@ -1,0 +1,282 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Auth & Validation Helpers ----
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.uid != null
+        && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() > 0
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'photoUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId',
+          'displayName',
+          'photoUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && isBoundedString(data.displayName, 0, 120)
+        && isBoundedString(data.photoUrl, 0, 1024)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPlaylist(data, userId) {
+      return data.keys().hasOnly([
+          'userId',
+          'name',
+          'description',
+          'thumbnailUrl',
+          'browseId',
+          'songIds',
+          'songCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId',
+          'name',
+          'description',
+          'thumbnailUrl',
+          'browseId',
+          'songIds',
+          'songCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.description, 0, 500)
+        && isBoundedString(data.thumbnailUrl, 0, 1024)
+        && isBoundedString(data.browseId, 0, 128)
+        && data.songIds is list
+        && data.songIds.size() <= 500
+        && data.songCount is int
+        && data.songCount >= 0
+        && data.songCount <= 500
+        && data.songCount == data.songIds.size()
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFavorite(data, userId, songId) {
+      return data.keys().hasOnly([
+          'userId',
+          'songId',
+          'title',
+          'artistName',
+          'albumName',
+          'thumbnailUrl',
+          'durationSec',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId',
+          'songId',
+          'title',
+          'artistName',
+          'albumName',
+          'thumbnailUrl',
+          'durationSec',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && data.songId == songId
+        && isBoundedString(data.title, 1, 256)
+        && isBoundedString(data.artistName, 0, 256)
+        && isBoundedString(data.albumName, 0, 256)
+        && isBoundedString(data.thumbnailUrl, 0, 1024)
+        && data.durationSec is int
+        && data.durationSec >= -1
+        && data.durationSec <= 86400
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSettings(data, userId) {
+      return data.keys().hasOnly([
+          'userId',
+          'darkMode',
+          'pureBlack',
+          'dynamicTheme',
+          'audioQuality',
+          'performanceMode',
+          'showLyrics',
+          'audioNormalization',
+          'skipSilence',
+          'autoLoadMore',
+          'dataSaver',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId',
+          'darkMode',
+          'pureBlack',
+          'dynamicTheme',
+          'audioQuality',
+          'performanceMode',
+          'showLyrics',
+          'audioNormalization',
+          'skipSilence',
+          'autoLoadMore',
+          'dataSaver',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && isBoundedString(data.darkMode, 0, 32)
+        && data.pureBlack is bool
+        && data.dynamicTheme is bool
+        && isBoundedString(data.audioQuality, 0, 32)
+        && isBoundedString(data.performanceMode, 0, 32)
+        && data.showLyrics is bool
+        && data.audioNormalization is bool
+        && data.skipSilence is bool
+        && data.autoLoadMore is bool
+        && data.dataSaver is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    // ---- User Profile & Subcollections ----
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoUrl',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId);
+
+      match /playlists/{playlistId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(playlistId)
+          && isValidPlaylist(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidId(playlistId)
+          && isValidPlaylist(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'thumbnailUrl',
+            'browseId',
+            'songIds',
+            'songCount',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      match /favorites/{songId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(songId)
+          && isValidFavorite(incoming(), userId, songId);
+        allow update: if isOwner(userId)
+          && isValidId(songId)
+          && isValidFavorite(incoming(), userId, songId)
+          && incoming().userId == existing().userId
+          && incoming().songId == existing().songId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'artistName',
+            'albumName',
+            'thumbnailUrl',
+            'durationSec',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && settingId == 'preferences';
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && settingId == 'preferences'
+          && isValidSettings(incoming(), userId);
+        allow update: if isOwner(userId)
+          && settingId == 'preferences'
+          && isValidSettings(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'darkMode',
+            'pureBlack',
+            'dynamicTheme',
+            'audioQuality',
+            'performanceMode',
+            'showLyrics',
+            'audioNormalization',
+            'skipSilence',
+            'autoLoadMore',
+            'dataSaver',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && settingId == 'preferences';
+      }
+    }
+  }
+}

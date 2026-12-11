@@ -67,6 +67,7 @@ class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         // before super, because that's where hilt builds the database and the player caches
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
+        com.mochyy.mochymusic.backup.BackupManager.applyPendingPostRestoreSanitize(this)
         super.onCreate()
 
         AppLanguage.initialize(this)
@@ -101,9 +102,10 @@ class App : Application(), SingletonImageLoader.Factory {
 
         PreferencesCache.start(this, applicationScope)
         applicationScope.launch(Dispatchers.IO) {
-            // Leftover cache folder cleanup & NotRecommended prefs load off the main thread.
+            // Leftover cache folder cleanup, NotRecommended prefs load, and one-time duplicate launcher icon fix off the main thread.
             com.mochyy.mochymusic.playback.StoragePlaces.cleanUpLeftovers(this@App)
             com.mochyy.mochymusic.utils.NotRecommended.init(this@App)
+            com.mochyy.mochymusic.utils.AppIcons.ensureSingleLauncherAliasOnce(this@App)
         }
 
         applicationScope.launch {

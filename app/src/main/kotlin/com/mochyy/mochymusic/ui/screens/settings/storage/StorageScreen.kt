@@ -98,6 +98,14 @@ fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hi
         PlaceButtons(viewModel, downloadCount = downloads?.size ?: 0)
 
         Spacer(Modifier.height(26.dp))
+        SectionText(stringResource(R.string.backup_restore))
+        Spacer(Modifier.height(14.dp))
+        StorageActionButton(
+            label = stringResource(R.string.drive_backup_section_title),
+            onClick = { navController.navigate(com.mochyy.mochymusic.ui.screens.settings.ROUTE_BACKUP_RESTORE) },
+        )
+
+        Spacer(Modifier.height(26.dp))
         TransferSection()
     }
 }

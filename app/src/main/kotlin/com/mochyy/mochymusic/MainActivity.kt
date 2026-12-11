@@ -290,6 +290,15 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var remoteConfigRepository: com.mochyy.mochymusic.remote.RemoteConfigRepository
 
+    @Inject
+    lateinit var accountManager: com.mochyy.mochymusic.account.AccountManager
+
+    @Inject
+    lateinit var driveBackupManager: com.mochyy.mochymusic.backup.DriveBackupManager
+
+    @Inject
+    lateinit var cloudSyncRepository: com.mochyy.mochymusic.firebase.CloudSyncRepository
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
 
@@ -360,6 +369,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (!isChangingConfigurations) {
             remoteConfigRepository.onAppVisibilityChanged(false)
+            driveBackupManager.enqueueBackgroundBackupIfDue()
         }
         playerConnection?.isUiVisible?.value = false
         unbindService(serviceConnection)
@@ -914,6 +924,9 @@ class MainActivity : ComponentActivity() {
                     com.mochyy.mochymusic.ui.component.LocalBlurQuality provides blurQuality,
                     com.mochyy.mochymusic.ui.screens.ai.LocalAiKeyStore provides aiKeyStore,
                     com.mochyy.mochymusic.remote.LocalRemoteConfigRepository provides remoteConfigRepository,
+                    com.mochyy.mochymusic.account.LocalAccountManager provides accountManager,
+                    com.mochyy.mochymusic.backup.LocalDriveBackupManager provides driveBackupManager,
+                    com.mochyy.mochymusic.firebase.LocalCloudSyncRepository provides cloudSyncRepository,
                 ) {
                     com.mochyy.mochymusic.ui.component.PopupSheetHost(
                         states = listOf(
@@ -972,7 +985,7 @@ class MainActivity : ComponentActivity() {
                                                     IconButton(onClick = { navController.navigate("history") }) {
                                                         if (profilePicStr.isNotEmpty()) {
                                                             coil3.compose.AsyncImage(
-                                                                model = if (profilePicStr.startsWith("file://")) profilePicStr else "file://$profilePicStr",
+                                                                model = if (profilePicStr.contains("://")) profilePicStr else "file://$profilePicStr",
                                                                 contentDescription = "Profile",
                                                                 modifier = Modifier
                                                                     .size(32.dp)

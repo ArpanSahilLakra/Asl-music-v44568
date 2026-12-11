@@ -596,4 +596,67 @@
     <string name="performance_mode_auto_desc">Turns on automatically on low-RAM or older phones</string>
     <string name="performance_mode_on_desc">Always use lighter visuals, smaller caches, and shorter buffers</string>
     <string name="performance_mode_off_desc">Always keep full visuals and standard caches</string>
+
+    <!-- Optional Google Account & Drive Backup -->
+    <string name="settings_account">Account</string>
+    <string name="account_guest">Guest</string>
+    <string name="account_guest_subtitle">Sign in optionally to show your Google profile and back up to your private Google Drive folder.</string>
+    <string name="account_sign_in_google">Sign in with Google</string>
+    <string name="account_continue_guest">Continue as guest</string>
+    <string name="account_sign_out">Sign out</string>
+    <string name="account_signing_in">Signing in…</string>
+    <string name="account_signed_in_as">Signed in</string>
+    <string name="account_developer_notice">Your name and email are shared with the app developer.</string>
+    <string name="account_first_launch_title">Sign in with Google</string>
+    <string name="account_first_launch_body">Sign in to keep your profile and back up your library, playlists, history, lyrics, and settings to your own Google Drive. You can also stay in guest mode and sign in later from Settings.</string>
+    <string name="account_sign_out_note">Signing out keeps all your local music, playlists, and settings on this device.</string>
+    <string name="account_sign_in_cancelled">Sign-in cancelled.</string>
+    <string name="account_sign_in_failed">Could not sign in with Google right now. You can continue as a guest.</string>
+    <string name="account_sign_in_no_account">No Google account found on this device.</string>
+    <string name="account_not_configured">Google sign-in is not configured in this build.</string>
+
+    <string name="drive_backup_section_title">Google Drive backup</string>
+    <string name="drive_backup_switch_title">Back up to Google Drive</string>
+    <string name="drive_backup_guest_hint">Sign in with Google to use this</string>
+    <string name="drive_backup_last_label">Last Drive backup: %1$s</string>
+    <string name="drive_backup_never">Never</string>
+    <string name="drive_backup_now">Back up to Drive now</string>
+    <string name="drive_backup_backing_up">Backing up to Drive…</string>
+    <string name="drive_backup_restore">Restore from Google Drive</string>
+    <string name="drive_backup_loading_list">Checking Google Drive…</string>
+    <string name="drive_backup_restoring">Restoring backup…</string>
+    <string name="drive_backup_none_found">No backups found in your Google Drive.</string>
+    <string name="drive_backup_info">Saved to your private Google Drive app folder: library, playlists, likes, play and search history, lyrics, settings. Not saved: downloaded songs, cache, AI API keys. Only this app can read this folder.</string>
+    <string name="drive_backup_restore_confirm_title">Restore backup?</string>
+    <string name="drive_backup_restore_confirm_message">This replaces your current library, playlists, history and settings. The app will restart.</string>
+    <string name="drive_backup_fresh_install_title">Restore from Google Drive?</string>
+    <string name="drive_backup_fresh_install_message">We found a backup in your Google account. Restore it?</string>
+    <string name="drive_backup_action_restore">Restore</string>
+    <string name="drive_backup_action_not_now">Not now</string>
+    <string name="drive_backup_please_sign_in_again">Please sign in again</string>
+    <string name="drive_backup_list_title">Google Drive backups</string>
+    <string name="local_backup_section_title">Local backup</string>
+    <string name="local_backup_create">Back up to device</string>
+    <string name="local_backup_restore">Restore from file</string>
+
+    <!-- Firebase Authentication & Firestore Cloud Sync -->
+    <string name="firebase_auth_title">Account &amp; Cloud Sync</string>
+    <string name="firebase_auth_connected_badge">Firebase Connected</string>
+    <string name="firebase_auth_reconnect_title">Connect Firebase Cloud Sync</string>
+    <string name="firebase_auth_reconnect_subtitle">Sign in with Google once more to activate real-time Firestore sync for your playlists, favorites, and settings.</string>
+    <string name="firebase_auth_email_info_title">Email &amp; Password Login</string>
+    <string name="firebase_auth_email_info_body">Google Sign-In is active and ready now. To enable Email/Password login as an additional provider, enable Email/Password in Firebase Console under Authentication &gt; Sign-in method.</string>
+    <string name="cloud_sync_section_title">Firestore Cloud Sync</string>
+    <string name="cloud_sync_section_subtitle">Syncs your playlists, favorite songs, and safe app settings across devices. AI API keys are never uploaded.</string>
+    <string name="cloud_sync_playlists_label">Playlists</string>
+    <string name="cloud_sync_favorites_label">Favorites</string>
+    <string name="cloud_sync_settings_label">Settings</string>
+    <string name="cloud_sync_settings_ready">Synced</string>
+    <string name="cloud_sync_settings_pending">Not synced</string>
+    <string name="cloud_sync_now_button">Sync Now</string>
+    <string name="cloud_sync_pull_button">Pull from Cloud</string>
+    <string name="cloud_sync_in_progress">Syncing with Firestore…</string>
+    <string name="cloud_sync_last_synced">Last synced: %1$s</string>
+    <string name="cloud_sync_never">Not synced yet</string>
+    <string name="cloud_sync_completed_summary">Synced %1$d playlists &amp; %2$d favorites</string>
 </resources>

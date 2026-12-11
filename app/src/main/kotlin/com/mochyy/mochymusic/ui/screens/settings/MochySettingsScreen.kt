@@ -148,6 +148,8 @@ private val LocalizedSettingsTitles = mapOf(
     "Send feedback" to R.string.send_feedback,
     "Permissions and setup" to R.string.settings_permissions_and_setup,
     "Share ASL Beats" to R.string.share_asl_beats,
+    "Account" to R.string.settings_account,
+    "Backup and restore" to R.string.backup_restore,
 )
 private val LocalizedSettingsPages = mapOf(
     "App behaviour" to R.string.settings_app_behaviour,
@@ -243,7 +245,10 @@ private val SettingsIndex = listOf(
     SettingsEntry("Use Data API v3 fallback", "Integrations", com.mochyy.mochymusic.ui.screens.settings.integrations.YouTubeDataApiRoute, "youtube data api v3 fallback search playlist"),
     SettingsEntry("Prefer Data API for search", "Integrations", com.mochyy.mochymusic.ui.screens.settings.integrations.YouTubeDataApiRoute, "youtube data api v3 search prefer music video"),
 
-    // Storage
+    // Storage & Backup
+    SettingsEntry("Account", "Account", ROUTE_ACCOUNT_SETTINGS, "google sign in account profile photo email guest sign out"),
+    SettingsEntry("Backup and restore", "Storage", ROUTE_BACKUP_RESTORE, "backup restore google drive cloud zip export import library playlists settings"),
+    SettingsEntry("Google Drive backup", "Storage", ROUTE_BACKUP_RESTORE, "google drive cloud auto backup restore sync"),
     SettingsEntry("Storage", "Storage", "storage_settings", "space disk size cache downloads clear free junk delete"),
     SettingsEntry("Music cache limit", "Storage", "storage_settings", "cache size limit space song stream"),
     SettingsEntry("Manage downloads", "Storage", "storage_settings", "downloads delete remove biggest offline space"),
@@ -336,6 +341,10 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
     val focusManager = LocalFocusManager.current
     val settingsContext = LocalContext.current
     val remoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
+    val accountManager = com.mochyy.mochymusic.account.LocalAccountManager.current
+    val accountState = accountManager?.accountState?.collectAsStateWithLifecycle()?.value
+        ?: com.mochyy.mochymusic.account.AccountState.Guest
+    val showGoogleAccountEntry = accountManager?.isGoogleSignInConfigured == true
     var showMyAslIdDialog by remember { mutableStateOf(false) }
     // on a wide screen the list stays put and its pages open beside it
     val open: (String) -> Unit = remember(remoteRepo, settingsContext, pane, navController) {
@@ -444,18 +453,19 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
     val recommendedItem = remember { RecommendedOptions.random() }
 
     val context = LocalContext.current
-    val results by produceState(initialValue = emptyList<SettingsEntry>(), query.text, context) {
+    val results by produceState(initialValue = emptyList<SettingsEntry>(), query.text, context, showGoogleAccountEntry) {
         val q = query.text.trim()
         value = if (q.isBlank()) {
             emptyList()
         } else {
             withContext(Dispatchers.Default) {
-                SettingsIndex.filter {
-                    it.title.contains(q, ignoreCase = true) ||
-                        (it.titleRes ?: LocalizedSettingsTitles[it.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-                        (it.pageRes ?: LocalizedSettingsPages[it.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
-                        it.keywords.contains(q, ignoreCase = true) ||
-                        it.page.contains(q, ignoreCase = true)
+                SettingsIndex.filter { entry ->
+                    if (!showGoogleAccountEntry && entry.route == ROUTE_ACCOUNT_SETTINGS) return@filter false
+                    entry.title.contains(q, ignoreCase = true) ||
+                        (entry.titleRes ?: LocalizedSettingsTitles[entry.title])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
+                        (entry.pageRes ?: LocalizedSettingsPages[entry.page])?.let { id -> context.getString(id).contains(q, ignoreCase = true) } == true ||
+                        entry.keywords.contains(q, ignoreCase = true) ||
+                        entry.page.contains(q, ignoreCase = true)
                 }
             }
         }
@@ -654,6 +664,51 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                             .padding(horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (showGoogleAccountEntry) {
+                            val signedIn = accountState as? com.mochyy.mochymusic.account.AccountState.SignedIn
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(if (selected == ROUTE_ACCOUNT_SETTINGS) SelectedBubbleColor else BubbleColor)
+                                    .clickable { open(ROUTE_ACCOUNT_SETTINGS) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .testTag("settings_account_bubble"),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    GoogleAvatarCircle(
+                                        photoUrl = signedIn?.photoUrl,
+                                        sizeDp = 40,
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_account),
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 17.sp,
+                                            color = Color.White,
+                                        )
+                                        Text(
+                                            text = signedIn?.let { s ->
+                                                s.displayName.ifBlank { s.email }.ifBlank { stringResource(R.string.account_signed_in_as) }
+                                            } ?: stringResource(R.string.account_guest),
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // in the order of the design: sound first, then how the app acts and looks, then the rest
                         CategoryBubble(
                             title = stringResource(R.string.settings_audio_lab_category),
@@ -681,6 +736,14 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                             iconRes = R.drawable.storage,
                             selected = selected == "storage_settings",
                             onClick = { open("storage_settings") }
+                        )
+
+                        CategoryBubble(
+                            title = stringResource(R.string.backup_restore),
+                            subtitle = if (showGoogleAccountEntry) stringResource(R.string.drive_backup_section_title) else null,
+                            iconRes = R.drawable.cloud,
+                            selected = selected == ROUTE_BACKUP_RESTORE,
+                            onClick = { open(ROUTE_BACKUP_RESTORE) }
                         )
 
                         CategoryBubble(

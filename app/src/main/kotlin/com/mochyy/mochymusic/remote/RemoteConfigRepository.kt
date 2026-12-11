@@ -162,6 +162,12 @@ class RemoteConfigRepository @Inject constructor(
     private var cachedFullUserId: String? = null
 
     @Volatile
+    private var pendingGoogleIdToken: String? = null
+
+    @Volatile
+    private var lastLinkedGoogleTokenHash: String? = null
+
+    @Volatile
     private var dailyAdCountsDate: String = LocalDate.now().toString()
 
     private var usageCounters = RemoteUsageCounters()
@@ -586,9 +592,89 @@ class RemoteConfigRepository @Inject constructor(
                 }
             }
 
+            // If signed in with Google, send the in-memory ID token to the link-google-account Edge Function
+            // so the server cryptographically verifies it and writes google_user_id/name/email safely.
+            // Guests leave pendingGoogleIdToken == null and send nothing new.
+            val tokenToLink = pendingGoogleIdToken
+            if (_privacyConsentAccepted.value && !tokenToLink.isNullOrBlank()) {
+                val tokenDigest = sha256Hex(tokenToLink)
+                if (tokenDigest != lastLinkedGoogleTokenHash) {
+                    val linked = linkGoogleAccountWithEdgeFunction(userId = userId, idToken = tokenToLink)
+                    if (linked) {
+                        lastLinkedGoogleTokenHash = tokenDigest
+                    }
+                }
+            }
+
             retryPendingMessageAcks()
             true
         }
+    }
+
+    /**
+     * Holds the current Google ID token in memory only (never stored on disk, never logged)
+     * so it is verified and linked on the next heartbeat.
+     */
+    fun setPendingGoogleIdToken(idToken: String?, triggerHeartbeat: Boolean = true) {
+        val clean = idToken?.trim()?.takeIf { it.isNotEmpty() }
+        pendingGoogleIdToken = clean
+        if (clean == null) {
+            lastLinkedGoogleTokenHash = null
+            return
+        }
+        if (triggerHeartbeat) {
+            scope.launch(Dispatchers.IO) {
+                sendHeartbeatNow()
+            }
+        }
+    }
+
+    /**
+     * Sends a request to the `link-google-account` Edge Function to clear linked Google name
+     * and email on the server for this device when the user signs out.
+     */
+    fun unlinkGoogleAccount(expectedGoogleUserId: String?, idToken: String?) {
+        pendingGoogleIdToken = null
+        lastLinkedGoogleTokenHash = null
+        scope.launch(Dispatchers.IO) {
+            if (!SupabaseConfig.isConfigured) return@launch
+            val userId = ensureUserIdComputed()
+            val body = buildJsonObject {
+                put("user_id", JsonPrimitive(userId))
+                put("action", JsonPrimitive("unlink"))
+                if (!expectedGoogleUserId.isNullOrBlank()) {
+                    put("expected_google_user_id", JsonPrimitive(expectedGoogleUserId))
+                }
+                if (!idToken.isNullOrBlank()) {
+                    put("google_id_token", JsonPrimitive(idToken))
+                }
+            }.toString()
+            val response = httpPostRpc(
+                urlString = "${SupabaseConfig.SUPABASE_URL}/functions/v1/link-google-account",
+                apiKey = SupabaseConfig.SUPABASE_PUBLISHABLE_KEY,
+                jsonBody = body,
+            )
+            if (response == null || response.code !in 200..299) {
+                Timber.tag(TAG).d("Unlink Google account request did not succeed (HTTP %d)", response?.code ?: -1)
+            }
+        }
+    }
+
+    private fun linkGoogleAccountWithEdgeFunction(userId: String, idToken: String): Boolean {
+        val body = buildJsonObject {
+            put("user_id", JsonPrimitive(userId))
+            put("google_id_token", JsonPrimitive(idToken))
+        }.toString()
+        val response = httpPostRpc(
+            urlString = "${SupabaseConfig.SUPABASE_URL}/functions/v1/link-google-account",
+            apiKey = SupabaseConfig.SUPABASE_PUBLISHABLE_KEY,
+            jsonBody = body,
+        )
+        if (response == null || response.code !in 200..299) {
+            Timber.tag(TAG).d("Link Google account Edge Function HTTP %d", response?.code ?: -1)
+            return false
+        }
+        return true
     }
 
     private fun parseHeartbeatReply(rawBody: String): HeartbeatReply? {

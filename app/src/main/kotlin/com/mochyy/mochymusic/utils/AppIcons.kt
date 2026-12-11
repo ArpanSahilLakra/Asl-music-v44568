@@ -12,7 +12,10 @@ import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.core.content.edit
+import androidx.datastore.preferences.core.edit
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.constants.LauncherIconCleanupDoneKey
+import kotlinx.coroutines.flow.first
 
 enum class AppIconFamily(@param:StringRes val title: Int) {
     Mark(R.string.app_icon_family_mark),
@@ -122,13 +125,50 @@ object AppIcons {
     /** switches the launcher to [icon]; the launcher redraws it on its own time, a few seconds on some phones */
     fun apply(context: Context, icon: AppIcon) {
         val pm = context.packageManager
-        if (icon != AppIcon.Default) {
-            pm.setComponentEnabledSetting(componentOf(context, icon), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
-        }
-        AppIcon.entries.filter { it != icon }.forEach {
-            pm.setComponentEnabledSetting(componentOf(context, it), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+        // Enable the target alias first so there is never a moment with zero launcher icons.
+        pm.setComponentEnabledSetting(
+            componentOf(context, icon),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        // Disable every other alias in one pass so two launcher icons can never be enabled at once.
+        AppIcon.entries.forEach { candidate ->
+            if (candidate != icon) {
+                pm.setComponentEnabledSetting(
+                    componentOf(context, candidate),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
         }
         prefs(context).edit { putString(Key, icon.name) }
+    }
+
+    /**
+     * One-time startup cleanup (guarded by [LauncherIconCleanupDoneKey]):
+     * If more than one launcher alias is enabled, or none, keeps the user's last-chosen icon
+     * (or [AppIcon.Default] if none was chosen) and disables all other aliases.
+     */
+    suspend fun ensureSingleLauncherAliasOnce(context: Context) {
+        val appContext = context.applicationContext
+        val alreadyCleaned = runCatching {
+            appContext.dataStore.data.first()[LauncherIconCleanupDoneKey] ?: false
+        }.getOrDefault(false)
+        if (alreadyCleaned) return
+
+        runCatching {
+            val pm = appContext.packageManager
+            val enabledAliases = AppIcon.entries.filter { entry ->
+                val state = pm.getComponentEnabledSetting(componentOf(appContext, entry))
+                state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                    (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && entry == AppIcon.Default)
+            }
+            val desired = current(appContext)
+            if (enabledAliases.size != 1 || enabledAliases.firstOrNull() != desired) {
+                apply(appContext, desired)
+            }
+            appContext.dataStore.edit { it[LauncherIconCleanupDoneKey] = true }
+        }
     }
 
     // the aliases are named after the code's package, which a debug build's app id doesn't share

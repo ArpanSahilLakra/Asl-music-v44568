@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "881661946294",
+    "project_id": "com-example-streamapp-20143",
+    "storage_bucket": "com-example-streamapp-20143.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:881661946294:android:aa6601013f012bd8b9f917",
+        "android_client_info": {
+          "package_name": "com.mochyy.mochymusic"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAN49IFgaciU8eWfiB-W4G_NSUD8G38NSo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
