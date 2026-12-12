@@ -156,13 +156,21 @@ class YouTubeDataApiClient @Inject constructor(
     private fun computeSigningCertSha1Bytes(): ByteArray? {
         return runCatching {
             val pm = context.packageManager
-            val info = pm.getPackageInfo(
-                context.packageName,
-                PackageManager.GET_SIGNING_CERTIFICATES,
-            )
-            val signingInfo = info.signingInfo
-            val sig = signingInfo?.apkContentsSigners?.firstOrNull()
-                ?: signingInfo?.signingCertificateHistory?.firstOrNull()
+            val sig = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                )
+                val signingInfo = info.signingInfo
+                signingInfo?.apkContentsSigners?.firstOrNull()
+                    ?: signingInfo?.signingCertificateHistory?.firstOrNull()
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES,
+                ).signatures?.firstOrNull()
+            }
             val certBytes: ByteArray? = sig?.toByteArray()
             certBytes?.let { MessageDigest.getInstance("SHA-1").digest(it) }
         }.getOrNull()

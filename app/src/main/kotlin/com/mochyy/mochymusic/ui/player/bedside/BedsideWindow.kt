@@ -25,7 +25,7 @@ import com.mochyy.mochymusic.ui.component.LocalPlayerBottomSheetState
 import com.mochyy.mochymusic.ui.player.findActivity
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-// lock-screen unlock is supported on all supported Android versions (minSdk 28)
+// lock-screen unlock is supported on all supported Android versions (minSdk 26)
 internal const val LockScreenSupported: Boolean = true
 
 // how open the player must look before the bedside keeps the screen on or stands over the lock screen
@@ -58,7 +58,16 @@ private fun Activity.keepAwake(on: Boolean) {
 }
 
 private fun Activity.standOverLockScreen(on: Boolean) {
-    setShowWhenLocked(on)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        setShowWhenLocked(on)
+    } else {
+        @Suppress("DEPRECATION")
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
+    }
 }
 
 // over the lock screen this asks for the phone to be unlocked and only then does it; unlocked, it just does it

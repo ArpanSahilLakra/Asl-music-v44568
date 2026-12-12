@@ -1871,6 +1871,7 @@ private const val StatusBarLeavesAt = 0.82f
 
 // with the status bar hidden android 9 to 14 paints a notched phone's camera strip black unless the window may draw there
 private fun android.view.Window.drawUnderCutout(on: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
     val mode = if (on) {
         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     } else {

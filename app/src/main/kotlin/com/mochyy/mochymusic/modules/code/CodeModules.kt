@@ -112,8 +112,12 @@ internal object CodeModules {
 
     // a key that was rotated keeps its history, only the newest one counts
     private fun currentSigners(info: PackageInfo): List<Signature>? {
-        val signing = info.signingInfo ?: return null
-        return if (signing.hasMultipleSigners()) signing.apkContentsSigners?.toList() else signing.signingCertificateHistory?.takeLast(1)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return null
+            return if (signing.hasMultipleSigners()) signing.apkContentsSigners?.toList() else signing.signingCertificateHistory?.takeLast(1)
+        }
+        @Suppress("DEPRECATION")
+        return info.signatures?.toList()
     }
 
     // the apk's native libraries for this phone's abi, unpacked once next to it; null when it brings none
@@ -150,7 +154,13 @@ internal object CodeModules {
         return false
     }
 
-    private val SignatureFlags = PackageManager.GET_SIGNING_CERTIFICATES
+    private val SignatureFlags: Int
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
 
     private const val Tag = "CodeModules"
     private const val ApkName = "module.apk"

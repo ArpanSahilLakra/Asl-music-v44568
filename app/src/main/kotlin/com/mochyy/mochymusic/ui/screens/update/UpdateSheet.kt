@@ -43,9 +43,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,24 +76,31 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.mochyy.mochymusic.BuildConfig
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.core.updater.ApkVerificationResult
 import com.mochyy.mochymusic.core.updater.GithubRelease
+import com.mochyy.mochymusic.core.updater.UnreadableUpdateMessage
 import com.mochyy.mochymusic.core.updater.UpdateState
 import com.mochyy.mochymusic.core.updater.apkFileFor
 import com.mochyy.mochymusic.core.updater.downloadApk
 import com.mochyy.mochymusic.core.updater.formatBytes
 import com.mochyy.mochymusic.core.updater.getLatestRelease
 import com.mochyy.mochymusic.core.updater.getPreviousRelease
+import com.mochyy.mochymusic.core.updater.incompatibleUpdateMessage
 import com.mochyy.mochymusic.core.updater.installApk
 import com.mochyy.mochymusic.core.updater.isDownloaded
 import com.mochyy.mochymusic.core.updater.isNewerThanInstalled
+import com.mochyy.mochymusic.core.updater.isUpdateSupportedOnThisDevice
 import com.mochyy.mochymusic.core.updater.parseFullVersion
+import com.mochyy.mochymusic.core.updater.verifyDownloadedUpdateApk
 import com.mochyy.mochymusic.ui.component.BetaBadge
 import com.mochyy.mochymusic.ui.component.PopupSheetState
 import com.mochyy.mochymusic.ui.component.pressBounce
 import com.mochyy.mochymusic.ui.player.menu.MenuRowSurface
 import com.mochyy.mochymusic.ui.player.menu.MenuSurface
 import com.mochyy.mochymusic.ui.screens.donate.showSupportSheet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.mochyy.mochymusic.ui.component.RemoteFocus
 
 @Composable
@@ -105,8 +116,9 @@ private suspend fun checkUpdate(force: Boolean): UpdateState =
         onSuccess = { release ->
             when {
                 release == null -> UpdateState.UpToDate
-                isNewerThanInstalled(release.version) -> UpdateState.Available(release)
-                else -> UpdateState.UpToDate
+                !isNewerThanInstalled(release.version) -> UpdateState.UpToDate
+                !isUpdateSupportedOnThisDevice(release.minSdk) -> UpdateState.IncompatibleAndroid(release.minSdk)
+                else -> UpdateState.Available(release)
             }
         },
         onFailure = { UpdateState.Failed(it.message ?: "Couldn't reach GitHub") },
@@ -338,6 +350,21 @@ private fun UpdateStatusCard(
                 )
                 UpdateState.Checking -> StatusRow(title = "Looking for updates", big = "…", pulsing = true)
                 UpdateState.UpToDate -> StatusRow(title = "You're on the latest", big = "All good")
+                is UpdateState.IncompatibleAndroid -> Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Update unavailable",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = incompatibleUpdateMessage(shown.minSdk),
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
                 is UpdateState.Failed -> StatusRow(
                     title = "Couldn't check for updates",
                     big = "Offline?",
@@ -481,12 +508,83 @@ private fun ColumnScope.UpdateDetailContent(
 
     var downloading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showUnreadableDialog by remember { mutableStateOf(false) }
     val progress = remember { mutableFloatStateOf(0f) }
 
     val startInstall: (java.io.File) -> Unit = { file ->
         if (!installApk(context, file)) {
             error = "Allow \"Install unknown apps\" for mochy, then tap Install here again."
         }
+    }
+
+    val verifyAndInstall: (java.io.File) -> Unit = { file ->
+        scope.launch {
+            when (withContext(Dispatchers.IO) { verifyDownloadedUpdateApk(context, file) }) {
+                ApkVerificationResult.VERIFIED -> startInstall(file)
+                ApkVerificationResult.INVALID_ARCHIVE -> {
+                    runCatching { if (file.exists()) file.delete() }
+                    showUnreadableDialog = true
+                }
+                ApkVerificationResult.SIGNATURE_MISMATCH -> {
+                    runCatching { if (file.exists()) file.delete() }
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.remote_update_fallback_signature_mismatch),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    context.openUrl(release.apkUrl ?: release.htmlUrl)
+                }
+            }
+        }
+    }
+
+    val startDownload: (Boolean) -> Unit = { forceRedownload ->
+        error = null
+        showUnreadableDialog = false
+        if (forceRedownload) {
+            runCatching {
+                val existing = apkFileFor(context, release)
+                if (existing.exists()) existing.delete()
+            }
+        }
+        if (!forceRedownload && isDownloaded(context, release)) {
+            verifyAndInstall(apkFileFor(context, release))
+        } else {
+            downloading = true
+            onLocked(true)
+            progress.floatValue = 0f
+            scope.launch {
+                val result = downloadApk(context, release) { progress.floatValue = it }
+                downloading = false
+                onLocked(false)
+                result.fold(
+                    onSuccess = { verifyAndInstall(it) },
+                    onFailure = { error = it.message ?: "Download failed" },
+                )
+            }
+        }
+    }
+
+    if (showUnreadableDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnreadableDialog = false },
+            text = { Text(text = UnreadableUpdateMessage) },
+            confirmButton = {
+                TextButton(onClick = { startDownload(true) }) {
+                    Text(text = stringResource(R.string.remote_update_try_again))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showUnreadableDialog = false
+                        context.openUrl(release.apkUrl ?: release.htmlUrl)
+                    },
+                ) {
+                    Text(text = stringResource(R.string.remote_update_open_in_browser))
+                }
+            },
+        )
     }
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -604,25 +702,7 @@ private fun ColumnScope.UpdateDetailContent(
                 enabled = !downloading && release.apkUrl != null,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = RemoteFocus,
-                onClick = {
-                    error = null
-                    if (isDownloaded(context, release)) {
-                        startInstall(apkFileFor(context, release))
-                    } else {
-                        downloading = true
-                        onLocked(true)
-                        progress.floatValue = 0f
-                        scope.launch {
-                            val result = downloadApk(context, release) { progress.floatValue = it }
-                            downloading = false
-                            onLocked(false)
-                            result.fold(
-                                onSuccess = { startInstall(it) },
-                                onFailure = { error = it.message ?: "Download failed" },
-                            )
-                        }
-                    }
-                },
+                onClick = { startDownload(false) },
             )
     ) {
         Box(

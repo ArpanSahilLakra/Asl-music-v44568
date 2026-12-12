@@ -115,6 +115,12 @@ fun openExternalUrlSafely(context: Context, rawUrl: String?): Boolean {
     }.getOrDefault(false)
 }
 
+private data class UnreadableUpdatePrompt(
+    val downloadUrl: String,
+    val versionLabel: String,
+    val optionalVersionCode: Int?,
+)
+
 /**
  * Hosts remote Suspended (ban), Maintenance, Forced Update, Privacy Notice, Direct Messages,
  * Optional Update, and one-time Announcement UI driven by [RemoteConfigRepository].
@@ -174,6 +180,7 @@ fun RemoteControlOverlayHost(
     var pendingPermissionUrl by remember { mutableStateOf<String?>(null) }
     var pendingPermissionOptionalVersion by remember { mutableIntStateOf(0) }
     var notificationInitialized by remember { mutableStateOf(false) }
+    var unreadableUpdatePrompt by remember { mutableStateOf<UnreadableUpdatePrompt?>(null) }
 
     // Clean up any leftover APK from a previous install on app startup
     LaunchedEffect(Unit) {
@@ -265,6 +272,7 @@ fun RemoteControlOverlayHost(
 
     fun startInAppUpdate(downloadUrl: String, versionLabel: String, optionalVersionCode: Int?) {
         if (isDownloadingUpdate || isVerifyingUpdate) return
+        unreadableUpdatePrompt = null
 
         if (!isAllowedReleaseDownloadUrl(downloadUrl)) {
             fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_invalid_url, optionalVersionCode)
@@ -331,9 +339,15 @@ fun RemoteControlOverlayHost(
                 }
                 ApkVerificationResult.INVALID_ARCHIVE -> {
                     runCatching { apkFile.delete() }
-                    fallbackToBrowser(
+                    cleanupDownloadedUpdate()
+                    isDownloadingUpdate = false
+                    isVerifyingUpdate = false
+                    updateDownloadProgress = 0f
+                    updateDownloadedBytes = 0L
+                    updateTotalBytes = -1L
+                    unreadableUpdatePrompt = UnreadableUpdatePrompt(
                         downloadUrl = downloadUrl,
-                        toastResId = R.string.remote_update_fallback_verification_failed,
+                        versionLabel = versionLabel,
                         optionalVersionCode = optionalVersionCode,
                     )
                     return@launch
@@ -361,6 +375,44 @@ fun RemoteControlOverlayHost(
                 }
             }
         }
+    }
+
+    unreadableUpdatePrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { unreadableUpdatePrompt = null },
+            text = {
+                Text(text = stringResource(R.string.remote_update_unreadable_file))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        unreadableUpdatePrompt = null
+                        startInAppUpdate(
+                            downloadUrl = prompt.downloadUrl,
+                            versionLabel = prompt.versionLabel,
+                            optionalVersionCode = prompt.optionalVersionCode,
+                        )
+                    },
+                    modifier = Modifier.testTag("remote_update_unreadable_try_again_button"),
+                ) {
+                    Text(text = stringResource(R.string.remote_update_try_again))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        unreadableUpdatePrompt = null
+                        if (prompt.optionalVersionCode != null && prompt.optionalVersionCode > 0) {
+                            repository.dismissOptionalUpdate(prompt.optionalVersionCode)
+                        }
+                        openExternalUrlSafely(context, prompt.downloadUrl)
+                    },
+                    modifier = Modifier.testTag("remote_update_unreadable_open_browser_button"),
+                ) {
+                    Text(text = stringResource(R.string.remote_update_open_in_browser))
+                }
+            },
+        )
     }
 
     // Re-evaluate ban expiry, 24h freshness, and announcement ends_at on resume and periodically

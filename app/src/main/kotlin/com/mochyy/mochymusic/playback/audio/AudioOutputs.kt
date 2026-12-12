@@ -225,40 +225,37 @@ class AudioOutputs(private val context: Context) {
             .build()
 
         // sco is the phone-call side of a headset: pointing music at it plays from the speaker at the headset's volume
-        fun kindOf(type: Int): Kind? = when (type) {
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> Kind.PHONE
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_LINE_ANALOG,
-            AudioDeviceInfo.TYPE_LINE_DIGITAL,
-            AudioDeviceInfo.TYPE_AUX_LINE,
-            -> Kind.WIRED
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_ACCESSORY,
-            -> Kind.USB
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_BLE_SPEAKER,
-            AudioDeviceInfo.TYPE_HEARING_AID,
-            -> Kind.BLUETOOTH
-            AudioDeviceInfo.TYPE_HDMI,
-            AudioDeviceInfo.TYPE_HDMI_ARC,
-            AudioDeviceInfo.TYPE_HDMI_EARC,
-            -> Kind.HDMI
+        fun kindOf(type: Int): Kind? = when {
+            type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> Kind.PHONE
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+                type == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
+                type == AudioDeviceInfo.TYPE_AUX_LINE -> Kind.WIRED
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                type == AudioDeviceInfo.TYPE_USB_ACCESSORY -> Kind.USB
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) -> Kind.BLUETOOTH
+            type == AudioDeviceInfo.TYPE_HDMI ||
+                type == AudioDeviceInfo.TYPE_HDMI_ARC ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_HDMI_EARC) -> Kind.HDMI
             else -> null
         }
 
-        private fun preferenceWithin(type: Int): Int = when (type) {
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
-            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> 1
+        private fun preferenceWithin(type: Int): Int = when {
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER) -> 1
             else -> 2
         }
 
-        fun bitDepthOf(encoding: Int): Int? = when (encoding) {
-            AudioFormat.ENCODING_PCM_16BIT -> 16
-            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+        fun bitDepthOf(encoding: Int): Int? = when {
+            encoding == AudioFormat.ENCODING_PCM_16BIT -> 16
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+            encoding == AudioFormat.ENCODING_PCM_FLOAT ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_32BIT) -> 32
             else -> null
         }
     }

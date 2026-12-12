@@ -161,12 +161,24 @@ private fun LarpPicture(modifier: Modifier) {
 }
 
 private fun decodeLarp(context: Context): Drawable? = runCatching {
-    decodeAnimatedLarp(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        decodeAnimatedLarp(context)
+    } else {
+        decodeStaticLarp(context)
+    }
 }.getOrNull()
 
 // no limit to the larp, go larp 4ever
+@RequiresApi(Build.VERSION_CODES.P)
 private fun decodeAnimatedLarp(context: Context): Drawable {
     val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.resources, R.raw.larp_mode))
     (drawable as? AnimatedImageDrawable)?.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
     return drawable
 }
+
+private fun decodeStaticLarp(context: Context): Drawable? =
+    context.resources.openRawResource(R.raw.larp_mode).use { stream ->
+        BitmapFactory.decodeStream(stream)?.let { bitmap ->
+            BitmapDrawable(context.resources, bitmap)
+        }
+    }

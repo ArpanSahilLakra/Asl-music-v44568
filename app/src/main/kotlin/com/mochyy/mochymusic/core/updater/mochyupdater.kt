@@ -22,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Error
+import android.widget.Toast
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -29,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -118,6 +121,7 @@ sealed class MochyUpdateStatus {
     ) : MochyUpdateStatus()
 
     data class NoUpdate(val version: String) : MochyUpdateStatus()
+    data class IncompatibleAndroid(val minSdk: Int) : MochyUpdateStatus()
     data class Error(val message: String) : MochyUpdateStatus()
 }
 
@@ -131,6 +135,7 @@ fun UpdateScreen(navController: NavHostController) {
     var downloadProgress by remember { mutableStateOf(0f) }
     var isDownloadComplete by remember { mutableStateOf(false) }
     var downloadedFile by remember { mutableStateOf<File?>(null) }
+    var unreadableArchiveUpdate by remember { mutableStateOf<MochyUpdateStatus.Available?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val currentVersion = BuildConfig.VERSION_NAME
@@ -188,28 +193,56 @@ fun UpdateScreen(navController: NavHostController) {
         }
     }
 
+    fun startWorkerDownload(target: MochyUpdateStatus.Available) {
+        val urlToDownload = target.apkUrl ?: "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/${target.version}/app-release.apk"
+        val downloadRequest = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
+            .setInputData(workDataOf("apk_url" to urlToDownload, "version" to target.version, "file_size" to target.size))
+            .addTag("update_download")
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("update_download", ExistingWorkPolicy.REPLACE, downloadRequest)
+        isDownloadComplete = false
+        downloadedFile = null
+        downloadProgress = 0f
+        isDownloading = true
+    }
+
+    fun openUpdateInBrowser(target: MochyUpdateStatus.Available) {
+        val url = target.apkUrl ?: "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/${target.version}/app-release.apk"
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
     fun triggerUpdateCheck() {
         status = MochyUpdateStatus.Checking
         scope.launch {
-
             delay(1000L)
+            val minSdk = fetchVersionManifestMinSdk(force = true)
             checkForUpdate(
                 context = context,
                 onSuccess = { tag, isAvailable, changelog, size, date, description, imageUrl, apkUrl ->
                     saveLastCheckedTime(context, LocalDateTime.now().format(DateTimeFormatter.ofPattern("d MMMM yyyy, h:mm a")))
-                    saveUpdateAvailableState(context, isAvailable)
-                    status = if (isAvailable) {
-                        MochyUpdateStatus.Available(
-                            version = tag,
-                            changelog = changelog,
-                            size = size,
-                            releaseDate = date,
-                            description = description,
-                            imageUrl = imageUrl,
-                            apkUrl = apkUrl
-                        )
+                    if (isAvailable && !isUpdateSupportedOnThisDevice(minSdk)) {
+                        saveUpdateAvailableState(context, false)
+                        status = MochyUpdateStatus.IncompatibleAndroid(minSdk)
                     } else {
-                        MochyUpdateStatus.NoUpdate(tag)
+                        saveUpdateAvailableState(context, isAvailable)
+                        status = if (isAvailable) {
+                            MochyUpdateStatus.Available(
+                                version = tag,
+                                changelog = changelog,
+                                size = size,
+                                releaseDate = date,
+                                description = description,
+                                imageUrl = imageUrl,
+                                apkUrl = apkUrl
+                            )
+                        } else {
+                            MochyUpdateStatus.NoUpdate(tag)
+                        }
                     }
                 },
                 onError = {
@@ -217,6 +250,33 @@ fun UpdateScreen(navController: NavHostController) {
                 }
             )
         }
+    }
+
+    unreadableArchiveUpdate?.let { failedUpdate ->
+        AlertDialog(
+            onDismissRequest = { unreadableArchiveUpdate = null },
+            text = { Text(text = UnreadableUpdateMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        unreadableArchiveUpdate = null
+                        startWorkerDownload(failedUpdate)
+                    }
+                ) {
+                    Text(text = stringResource(R.string.remote_update_try_again))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        unreadableArchiveUpdate = null
+                        openUpdateInBrowser(failedUpdate)
+                    }
+                ) {
+                    Text(text = stringResource(R.string.remote_update_open_in_browser))
+                }
+            }
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -280,7 +340,7 @@ fun UpdateScreen(navController: NavHostController) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     when (val currentStatus = status) {
-                        is MochyUpdateStatus.Idle, is MochyUpdateStatus.Checking, is MochyUpdateStatus.NoUpdate, is MochyUpdateStatus.Error -> {
+                        is MochyUpdateStatus.Idle, is MochyUpdateStatus.Checking, is MochyUpdateStatus.NoUpdate, is MochyUpdateStatus.IncompatibleAndroid, is MochyUpdateStatus.Error -> {
                             AnimatedActionButton(
                                 text = stringResource(R.string.check_for_update),
                                 onClick = { triggerUpdateCheck() },
@@ -312,15 +372,32 @@ fun UpdateScreen(navController: NavHostController) {
                                                 downloadProgress = 0f
                                                 return@AnimatedActionButton
                                             }
-                                            installApk(context, file)
+                                            scope.launch {
+                                                when (withContext(Dispatchers.IO) { verifyDownloadedUpdateApk(context, file) }) {
+                                                    ApkVerificationResult.VERIFIED -> installApk(context, file)
+                                                    ApkVerificationResult.INVALID_ARCHIVE -> {
+                                                        runCatching { if (file.exists()) file.delete() }
+                                                        isDownloadComplete = false
+                                                        downloadedFile = null
+                                                        downloadProgress = 0f
+                                                        unreadableArchiveUpdate = currentStatus
+                                                    }
+                                                    ApkVerificationResult.SIGNATURE_MISMATCH -> {
+                                                        runCatching { if (file.exists()) file.delete() }
+                                                        isDownloadComplete = false
+                                                        downloadedFile = null
+                                                        downloadProgress = 0f
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.remote_update_fallback_signature_mismatch),
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                        openUpdateInBrowser(currentStatus)
+                                                    }
+                                                }
+                                            }
                                         } else {
-                                            val urlToDownload = currentStatus.apkUrl ?: "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/${currentStatus.version}/app-release.apk"
-                                            val downloadRequest = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
-                                                .setInputData(workDataOf("apk_url" to urlToDownload, "version" to currentStatus.version, "file_size" to currentStatus.size))
-                                                .addTag("update_download")
-                                                .build()
-                                            WorkManager.getInstance(context).enqueueUniqueWork("update_download", ExistingWorkPolicy.REPLACE, downloadRequest)
-                                            isDownloading = true
+                                            startWorkerDownload(currentStatus)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -388,6 +465,34 @@ fun UpdateScreen(navController: NavHostController) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = stringResource(R.string.current_version_v, currentStatus.version),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            is MochyUpdateStatus.IncompatibleAndroid -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.deployed_app_update),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(120.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                    Text(
+                                        text = incompatibleUpdateMessage(currentStatus.minSdk),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.current_version_v, currentVersion),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center

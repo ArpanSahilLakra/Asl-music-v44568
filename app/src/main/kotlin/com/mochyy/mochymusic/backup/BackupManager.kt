@@ -327,7 +327,18 @@ class BackupManager @Inject constructor(
          * and preserves the active Google account session on this phone.
          */
         fun applyPendingPostRestoreSanitize(app: Application) {
-            val processName = Application.getProcessName()
+            val processName = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Application.getProcessName()
+            } else {
+                runCatching { File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n', '\r') }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: runCatching {
+                        val pid = android.os.Process.myPid()
+                        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                        am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+                    }.getOrNull()
+            }
             if (!processName.isNullOrEmpty() && processName != app.packageName) return
 
             val marker = File(app.noBackupFilesDir, POST_RESTORE_SANITIZE_MARKER)

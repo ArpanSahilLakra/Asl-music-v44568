@@ -54,7 +54,7 @@ internal class OffscreenFrames(
     private var frameNanos = 1_000_000_000L
 
     // the gpu draws blur and shaders like the screen does; some phones hand back an empty frame from it, and those draw in software instead
-    private var onGpu = true
+    private var onGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
     private var gpuFrame: Bitmap? = null
 
     // two buffers taking turns, so a software frame that fails halfway never spoils the last good one
@@ -108,7 +108,7 @@ internal class OffscreenFrames(
     // the composable as it looks right now; a frame that comes out empty or broken is drawn again in software, and if even that fails the last good one stands in
     suspend fun capture(): FrameImage {
         layOut()
-        if (onGpu) {
+        if (onGpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             captureOnGpu()?.let { return it }
             onGpu = false
         }
@@ -147,6 +147,7 @@ internal class OffscreenFrames(
     }
 
     // the same way compose takes a picture of a layer: the view drawn into a picture that the gpu turns into a bitmap, then copied out for the encoder; null when that fails or comes back empty
+    @RequiresApi(Build.VERSION_CODES.P)
     private fun captureOnGpu(): FrameImage? {
         val copy = runCatching {
             val drawn = Bitmap.createBitmap(ViewPicture(view, width, height))
@@ -191,6 +192,7 @@ internal class OffscreenFrames(
 }
 
 // a picture that draws the view each time it's drawn, so the gpu renders it fresh with blur and shaders included
+@RequiresApi(Build.VERSION_CODES.P)
 private class ViewPicture(private val view: View, private val pictureWidth: Int, private val pictureHeight: Int) : Picture() {
     override fun beginRecording(width: Int, height: Int): Canvas = Canvas()
 

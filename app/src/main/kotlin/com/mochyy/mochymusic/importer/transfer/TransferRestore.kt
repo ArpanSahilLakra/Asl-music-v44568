@@ -122,7 +122,18 @@ object TransferRestore {
     }
 
     private fun isMainProcess(context: Context): Boolean {
-        val name = Application.getProcessName()
+        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            runCatching { File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n', '\r') }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching {
+                    val pid = android.os.Process.myPid()
+                    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                    am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+                }.getOrNull()
+        }
         return name.isNullOrEmpty() || name == context.packageName
     }
 }

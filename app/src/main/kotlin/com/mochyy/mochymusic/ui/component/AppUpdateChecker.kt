@@ -67,8 +67,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
+import android.widget.Toast
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.core.updater.ApkVerificationResult
 import com.mochyy.mochymusic.core.updater.installApk
+import com.mochyy.mochymusic.core.updater.isUpdateSupportedOnThisDevice
+import com.mochyy.mochymusic.core.updater.verifyDownloadedUpdateApk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +90,7 @@ data class RemoteAppVersionInfo(
     val apkUrl: String,
     val releaseNotes: String,
     val forceUpdate: Boolean,
+    val minSdk: Int = 0,
 )
 
 sealed interface UpdateUiState {
@@ -96,14 +101,15 @@ sealed interface UpdateUiState {
         val downloadedBytes: Long = 0L,
         val totalBytes: Long = 0L,
     ) : UpdateUiState
+    data class UnreadableArchive(val info: RemoteAppVersionInfo) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }
 
 class AppUpdater(private val context: Context) {
-    suspend fun downloadAndInstall(
+    suspend fun downloadApkFile(
         apkUrl: String,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<File> = withContext(Dispatchers.IO) {
         if (!apkUrl.startsWith("https://", ignoreCase = true)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid update download URL"))
         }
@@ -161,19 +167,29 @@ class AppUpdater(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Downloaded update file is empty"))
             }
 
-            withContext(Dispatchers.Main) { installApk(context, apkFile) }
-            Result.success(Unit)
+            Result.success(apkFile)
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
             connection?.disconnect()
         }
     }
+
+    suspend fun downloadAndInstall(
+        apkUrl: String,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<Unit> {
+        val result = downloadApkFile(apkUrl, onProgress)
+        val apkFile = result.getOrElse { return Result.failure(it) }
+        withContext(Dispatchers.Main) { installApk(context, apkFile) }
+        return Result.success(Unit)
+    }
 }
 
 /**
  * Checks [jsonUrl] on launch and shows [CustomUpdateDialog] whenever
- * the remote `versionCode` is greater than [currentVersionCode].
+ * the remote `versionCode` is greater than [currentVersionCode] and the update
+ * supports this device's Android version.
  */
 @Composable
 fun AppUpdateChecker(
@@ -192,29 +208,80 @@ fun AppUpdateChecker(
         val fetched = withContext(Dispatchers.IO) {
             fetchRemoteVersionInfo(jsonUrl = jsonUrl, defaultForceUpdate = forceUpdate)
         }
-        if (fetched != null && fetched.versionCode > currentVersionCode) {
+        if (fetched != null &&
+            fetched.versionCode > currentVersionCode &&
+            isUpdateSupportedOnThisDevice(fetched.minSdk)
+        ) {
             uiState = UpdateUiState.Available(fetched)
         }
     }
 
+    val openBrowser: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    val startDownloadFor: (RemoteAppVersionInfo) -> Unit = { info ->
+        if (isUpdateSupportedOnThisDevice(info.minSdk)) {
+            scope.launch {
+                uiState = UpdateUiState.Downloading(0f)
+                val downloadResult = updater.downloadApkFile(info.apkUrl) { progress, downloaded, total ->
+                    uiState = UpdateUiState.Downloading(progress, downloaded, total)
+                }
+                val apkFile = downloadResult.getOrNull()
+                if (apkFile == null) {
+                    uiState = UpdateUiState.Error(
+                        downloadResult.exceptionOrNull()?.message ?: "Download failed"
+                    )
+                    return@launch
+                }
+                when (withContext(Dispatchers.IO) { verifyDownloadedUpdateApk(context, apkFile) }) {
+                    ApkVerificationResult.VERIFIED -> {
+                        installApk(context, apkFile)
+                        uiState = UpdateUiState.Idle
+                    }
+                    ApkVerificationResult.INVALID_ARCHIVE -> {
+                        runCatching { if (apkFile.exists()) apkFile.delete() }
+                        uiState = UpdateUiState.UnreadableArchive(info)
+                    }
+                    ApkVerificationResult.SIGNATURE_MISMATCH -> {
+                        runCatching { if (apkFile.exists()) apkFile.delete() }
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.remote_update_fallback_signature_mismatch),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        openBrowser(info.apkUrl)
+                        uiState = UpdateUiState.Idle
+                    }
+                }
+            }
+        }
+    }
+
     val effectiveForceUpdate = forceUpdate ||
-        ((uiState as? UpdateUiState.Available)?.info?.forceUpdate == true)
+        ((uiState as? UpdateUiState.Available)?.info?.forceUpdate == true) ||
+        ((uiState as? UpdateUiState.UnreadableArchive)?.info?.forceUpdate == true)
 
     CustomUpdateDialog(
         state = uiState,
         forceUpdate = effectiveForceUpdate,
         onUpdateClick = {
-            val info = (uiState as? UpdateUiState.Available)?.info ?: return@CustomUpdateDialog
-            scope.launch {
-                uiState = UpdateUiState.Downloading(0f)
-                val result = updater.downloadAndInstall(info.apkUrl) { progress, downloaded, total ->
-                    uiState = UpdateUiState.Downloading(progress, downloaded, total)
-                }
-                uiState = if (result.isSuccess) {
-                    UpdateUiState.Idle
-                } else {
-                    UpdateUiState.Error(result.exceptionOrNull()?.message ?: "Download failed")
-                }
+            val info = when (val current = uiState) {
+                is UpdateUiState.Available -> current.info
+                is UpdateUiState.UnreadableArchive -> current.info
+                else -> null
+            } ?: return@CustomUpdateDialog
+            startDownloadFor(info)
+        },
+        onOpenInBrowser = { url ->
+            openBrowser(url)
+            if (!effectiveForceUpdate) {
+                uiState = UpdateUiState.Idle
             }
         },
         onDismiss = { uiState = UpdateUiState.Idle },
@@ -227,6 +294,7 @@ fun CustomUpdateDialog(
     forceUpdate: Boolean = false,
     onUpdateClick: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenInBrowser: (String) -> Unit = {},
 ) {
     if (state is UpdateUiState.Idle) return
 
@@ -499,6 +567,55 @@ fun CustomUpdateDialog(
                                 }
                             }
 
+                            is UpdateUiState.UnreadableArchive -> {
+                                Text(
+                                    text = stringResource(R.string.remote_update_unreadable_file),
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.92f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    lineHeight = 20.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+
+                                Spacer(modifier = Modifier.height(18.dp))
+
+                                Button(
+                                    onClick = onUpdateClick,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_unreadable_try_again_button"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colorScheme.primary,
+                                        contentColor = colorScheme.onPrimary,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.remote_update_try_again),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                TextButton(
+                                    onClick = { onOpenInBrowser(targetState.info.apkUrl) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_unreadable_open_browser_button"),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.remote_update_open_in_browser),
+                                        color = colorScheme.primary,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+
                             is UpdateUiState.Error -> {
                                 Text(
                                     text = stringResource(R.string.update_failed_title),
@@ -559,6 +676,7 @@ internal fun parseRemoteVersionInfo(
     val apkUrl = json.optString("apkUrl", "").trim()
     val releaseNotes = json.optString("releaseNotes", "").trim()
     val remoteForce = json.optBoolean("forceUpdate", defaultForceUpdate)
+    val minSdk = json.optInt("minSdk", 0).coerceAtLeast(0)
 
     if (versionCode <= 0 || versionName.isEmpty() || !apkUrl.startsWith("https://", ignoreCase = true)) {
         return null
@@ -569,6 +687,7 @@ internal fun parseRemoteVersionInfo(
         apkUrl = apkUrl,
         releaseNotes = releaseNotes,
         forceUpdate = defaultForceUpdate || remoteForce,
+        minSdk = minSdk,
     )
 }
 

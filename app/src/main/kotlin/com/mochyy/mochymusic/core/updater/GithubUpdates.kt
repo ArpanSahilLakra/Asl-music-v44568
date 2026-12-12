@@ -2,6 +2,7 @@ package com.mochyy.mochymusic.core.updater
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.content.FileProvider
 import com.mochyy.mochymusic.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -24,6 +26,12 @@ const val ThreadsUrl = "https://www.threads.net/@furfurrfoxx"
 // dev spaces hides the discord row while this is blank
 const val DiscordUrl = "https://discord.gg/NTmqVphbRY"
 
+const val VersionManifestUrl =
+    "https://raw.githubusercontent.com/$GithubOwner/$GithubRepo/main/version.json"
+
+const val UnreadableUpdateMessage =
+    "The update file could not be read. This phone may be too old for it, or the download is incomplete."
+
 private const val ReleasesApi =
     "https://api.github.com/repos/$GithubOwner/$GithubRepo/releases?per_page=20"
 
@@ -37,14 +45,39 @@ data class GithubRelease(
     val apkName: String?,
     val apkSizeBytes: Long,
     val publishedAt: String,
+    val minSdk: Int = 0,
 )
 
 sealed interface UpdateState {
     data object Checking : UpdateState
     data object UpToDate : UpdateState
     data class Available(val release: GithubRelease) : UpdateState
+    data class IncompatibleAndroid(val minSdk: Int) : UpdateState
     data class Failed(val message: String) : UpdateState
 }
+
+fun androidVersionNameForSdk(sdkInt: Int): String = when (sdkInt) {
+    26 -> "8.0"
+    27 -> "8.1"
+    28 -> "9"
+    29 -> "10"
+    30 -> "11"
+    31 -> "12"
+    32 -> "12L"
+    33 -> "13"
+    34 -> "14"
+    35 -> "15"
+    36 -> "16"
+    else -> "API $sdkInt"
+}
+
+fun isUpdateSupportedOnThisDevice(
+    minSdk: Int,
+    deviceSdk: Int = Build.VERSION.SDK_INT,
+): Boolean = minSdk <= 0 || deviceSdk >= minSdk
+
+fun incompatibleUpdateMessage(minSdk: Int): String =
+    "The newest version needs Android ${androidVersionNameForSdk(minSdk)} or newer. You can keep using your current version."
 
 data class FullVersion(
     val major: Int = 0,
@@ -115,9 +148,53 @@ private suspend fun getReleases(force: Boolean): Result<List<ParsedRelease>> {
     return result
 }
 
+private var cachedMinSdkAt = 0L
+private var cachedMinSdk: Int? = null
+
+/**
+ * Reads optional `minSdk` from `version.json` (missing or unreadable means 0).
+ */
+suspend fun fetchVersionManifestMinSdk(force: Boolean = false): Int {
+    synchronized(cacheLock) {
+        if (!force) {
+            val cached = cachedMinSdk
+            if (cached != null && System.currentTimeMillis() - cachedMinSdkAt < CacheTtlMillis) {
+                return cached
+            }
+        }
+    }
+    val parsed = withContext(Dispatchers.IO) {
+        runCatching {
+            val connection = (URL(VersionManifestUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "mochy-android")
+            }
+            try {
+                if (connection.responseCode !in 200..299) return@runCatching 0
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(body).optInt("minSdk", 0).coerceAtLeast(0)
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(0)
+    }
+    synchronized(cacheLock) {
+        cachedMinSdk = parsed
+        cachedMinSdkAt = System.currentTimeMillis()
+    }
+    return parsed
+}
+
 /** The newest release, whatever is installed. */
-suspend fun getLatestRelease(force: Boolean = false): Result<GithubRelease?> =
-    getReleases(force).map { list -> list.maxByOrNull { it.version }?.release }
+suspend fun getLatestRelease(force: Boolean = false): Result<GithubRelease?> {
+    val minSdk = fetchVersionManifestMinSdk(force)
+    return getReleases(force).map { list ->
+        list.maxByOrNull { it.version }?.release?.copy(minSdk = minSdk)
+    }
+}
 
 /**
  * The newest release from before the installed version (by its x.y.z, so an older build of the
@@ -429,26 +506,28 @@ private fun getInstalledAppCertSha256Set(
     pm: android.content.pm.PackageManager,
     packageName: String,
 ): Set<String> {
-    val modernInfo = runCatching {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(
-                packageName,
-                android.content.pm.PackageManager.PackageInfoFlags.of(
-                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
-                ),
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-        }
-    }.getOrNull()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val modernInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+        }.getOrNull()
 
-    val modernCerts = modernInfo?.let { extractCertSha256Set(it) }.orEmpty()
-    if (modernCerts.isNotEmpty()) return modernCerts
+        val modernCerts = modernInfo?.let { extractCertSha256Set(it) }.orEmpty()
+        if (modernCerts.isNotEmpty()) return modernCerts
+    }
 
     @Suppress("DEPRECATION")
     val legacyInfo = runCatching {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageInfo(
                 packageName,
                 android.content.pm.PackageManager.PackageInfoFlags.of(
@@ -468,14 +547,17 @@ private fun getArchiveInfoCompat(
     apkPath: String,
     useLegacySignatures: Boolean,
 ): android.content.pm.PackageInfo? {
+    if (!useLegacySignatures && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        return null
+    }
     return runCatching {
         @Suppress("DEPRECATION")
-        val flag = if (useLegacySignatures) {
+        val flag = if (useLegacySignatures || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             android.content.pm.PackageManager.GET_SIGNATURES
         } else {
             android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(
                 apkPath,
                 android.content.pm.PackageManager.PackageInfoFlags.of(flag.toLong()),
@@ -497,10 +579,12 @@ private fun extractCertSha256Set(packageInfo: android.content.pm.PackageInfo): S
         result.add(md.digest(bytes).joinToString("") { "%02x".format(it) })
     }
 
-    val signingInfo = packageInfo.signingInfo
-    if (signingInfo != null) {
-        signingInfo.apkContentsSigners?.forEach { addSignatureBytes(it.toByteArray()) }
-        signingInfo.signingCertificateHistory?.forEach { addSignatureBytes(it.toByteArray()) }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val signingInfo = packageInfo.signingInfo
+        if (signingInfo != null) {
+            signingInfo.apkContentsSigners?.forEach { addSignatureBytes(it.toByteArray()) }
+            signingInfo.signingCertificateHistory?.forEach { addSignatureBytes(it.toByteArray()) }
+        }
     }
 
     if (result.isEmpty()) {
@@ -541,6 +625,9 @@ suspend fun downloadApk(
     onProgress: (Float) -> Unit,
 ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
+        if (!isUpdateSupportedOnThisDevice(release.minSdk)) {
+            error(incompatibleUpdateMessage(release.minSdk))
+        }
         val url = release.apkUrl ?: error("This release has no APK attached")
         val target = apkFileFor(context, release)
 

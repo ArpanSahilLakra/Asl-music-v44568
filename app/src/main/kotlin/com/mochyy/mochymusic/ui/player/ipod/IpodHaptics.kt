@@ -18,9 +18,9 @@ import com.mochyy.mochymusic.ui.player.studio.vibrator
 class IpodHaptics(context: Context) {
     private val vibrator: Vibrator? = context.vibrator()?.takeIf { it.hasVibrator() }
     // effects are held as plain objects so android 7 never loads the vibration effect class, it only came in android 8
-    private val tickEffect = effect(Primitive.TICK, 0.55f, predefined = VibrationEffect.EFFECT_TICK, oneShotMs = 8, amplitude = 90)
-    private val pressEffect = effect(Primitive.CLICK, 0.85f, predefined = VibrationEffect.EFFECT_CLICK, oneShotMs = 16, amplitude = 200)
-    private val releaseEffect = effect(Primitive.TICK, 0.35f, predefined = VibrationEffect.EFFECT_TICK, oneShotMs = 6, amplitude = 60)
+    private val tickEffect = effect(Primitive.TICK, 0.55f, oneShotMs = 8, amplitude = 90)
+    private val pressEffect = effect(Primitive.CLICK, 0.85f, oneShotMs = 16, amplitude = 200)
+    private val releaseEffect = effect(Primitive.TICK, 0.35f, oneShotMs = 6, amplitude = 60)
 
     fun tick() = play(tickEffect, 8L)
 
@@ -46,10 +46,16 @@ class IpodHaptics(context: Context) {
     }
 
     // the best the motor can do, newest first: a composed primitive, a predefined effect, then a short pulse
-    private fun effect(primitive: Primitive, scale: Float, predefined: Int, oneShotMs: Long, amplitude: Int): VibrationEffect? {
+    private fun effect(primitive: Primitive, scale: Float, oneShotMs: Long, amplitude: Int): VibrationEffect? {
         val motor = vibrator ?: return null
-        if (Build.VERSION.SDK_INT >= 30) composed(motor, primitive, scale)?.let { return it }
-        if (Build.VERSION.SDK_INT >= 29) return VibrationEffect.createPredefined(predefined)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) composed(motor, primitive, scale)?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val predefined = when (primitive) {
+                Primitive.TICK -> VibrationEffect.EFFECT_TICK
+                Primitive.CLICK -> VibrationEffect.EFFECT_CLICK
+            }
+            return VibrationEffect.createPredefined(predefined)
+        }
         val strength = if (motor.hasAmplitudeControl()) amplitude else VibrationEffect.DEFAULT_AMPLITUDE
         return VibrationEffect.createOneShot(oneShotMs, strength)
     }

@@ -666,4 +666,8 @@
     <string name="cloud_sync_last_synced">Last synced: %1$s</string>
     <string name="cloud_sync_never">Not synced yet</string>
     <string name="cloud_sync_completed_summary">Synced %1$d playlists &amp; %2$d favorites</string>
+
+    <string name="remote_update_unreadable_file">The update file could not be read. This phone may be too old for it, or the download is incomplete.</string>
+    <string name="remote_update_try_again">Try again</string>
+    <string name="remote_update_open_in_browser">Open in browser</string>
 </resources>

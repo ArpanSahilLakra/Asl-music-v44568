@@ -1,6 +1,7 @@
 package com.mochyy.mochymusic.ui.screens.setup
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -68,9 +69,19 @@ fun PhotoCropperContainer(
             overlayProgress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 220f))
             withContext(Dispatchers.IO) {
                 try {
-                    val source = ImageDecoder.createSource(context.contentResolver, uri)
-                    val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                        decoder.isMutableRequired = true
+                    val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val source = ImageDecoder.createSource(context.contentResolver, uri)
+                        ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                            decoder.isMutableRequired = true
+                        }
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(
+                                stream,
+                                null,
+                                BitmapFactory.Options().apply { inMutable = true },
+                            )
+                        } ?: return@withContext
                     }
 
                     val maxDim = 2048

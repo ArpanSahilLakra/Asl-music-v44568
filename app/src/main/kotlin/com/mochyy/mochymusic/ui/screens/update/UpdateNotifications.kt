@@ -19,6 +19,7 @@ import com.mochyy.mochymusic.core.updater.GithubRelease
 import com.mochyy.mochymusic.core.updater.UpdateState
 import com.mochyy.mochymusic.core.updater.getLatestRelease
 import com.mochyy.mochymusic.core.updater.isNewerThanInstalled
+import com.mochyy.mochymusic.core.updater.isUpdateSupportedOnThisDevice
 import com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState
 
 /** intent action the notification opens MainActivity with, it then shows the version sheet */
@@ -40,6 +41,7 @@ private const val NotificationId = 1001
 
 /** call after a launch-time check found release newer than what's installed, posts a notification if one of its three reminders is due */
 fun maybeNotifyUpdate(context: Context, release: GithubRelease, now: Long = System.currentTimeMillis()) {
+    if (!isUpdateSupportedOnThisDevice(release.minSdk)) return
     val prefs = context.getSharedPreferences(PrefsName, Context.MODE_PRIVATE)
     val releaseKey = release.tag.ifBlank { release.version }
 
@@ -105,10 +107,10 @@ fun UpdateNotificationOpener(requests: Int, onOpenDevSpace: (Int) -> Unit = {}) 
     LaunchedEffect(requests) {
         if (requests == 0) return@LaunchedEffect
         val release = getLatestRelease().getOrNull()
-        val state = if (release != null && isNewerThanInstalled(release.version)) {
-            UpdateState.Available(release)
-        } else {
-            UpdateState.UpToDate
+        val state = when {
+            release == null || !isNewerThanInstalled(release.version) -> UpdateState.UpToDate
+            !isUpdateSupportedOnThisDevice(release.minSdk) -> UpdateState.IncompatibleAndroid(release.minSdk)
+            else -> UpdateState.Available(release)
         }
         popup.showUpdateSheet(state, onOpenDevSpace = { index ->
             popup.dismissAll()
