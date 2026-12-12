@@ -275,7 +275,8 @@ object Realme15DeviceCapabilityManager {
         }
 
         val supportsAdpf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            context.getSystemService(PerformanceHintManager::class.java) != null
+            runCatching { context.getSystemService(PerformanceHintManager::class.java) != null }
+                .getOrDefault(false)
 
         val snapshot = DeviceHardwareSnapshot(
             manufacturer = manufacturer.ifBlank { "Android" },
@@ -325,7 +326,8 @@ object Realme15DeviceCapabilityManager {
         val severeThermal = snapshot.thermalSeverity == ThermalSeverity.SEVERE
         val batteryOrLowMem = snapshot.isBatterySaverActive || snapshot.isLowMemory || !appVisible
 
-        val liteModeActive = LiteMode.isEnabled
+        val liteModeActive = LiteMode.currentMode() == PerformanceMode.ON ||
+            (LiteMode.isEnabled && (snapshot.ramTier == PhysicalRamTier.RAM_LOW || snapshot.isLowMemory))
         val effectiveMode = when {
             liteModeActive || severeThermal || batteryOrLowMem -> AdaptivePerformanceMode.BATTERY_SAVER
             thermalPressure && mode == AdaptivePerformanceMode.HIGH_VISUAL_QUALITY -> AdaptivePerformanceMode.BALANCED

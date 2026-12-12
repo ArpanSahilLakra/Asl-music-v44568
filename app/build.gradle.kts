@@ -16,11 +16,11 @@ android {
         applicationId = "com.mochyy.mochymusic"
         minSdk = 28
         targetSdk = 36
-        versionCode = 93
-        versionName = "1.4.1"
+        versionCode = 94
+        versionName = "1.5.0"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
 
         val webClientFromGoogleServices: String? = file("google-services.json")
@@ -106,6 +106,10 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    sourceSets {
+        getByName("debug").assets.srcDirs("$projectDir/schemas")
     }
 
     testOptions {

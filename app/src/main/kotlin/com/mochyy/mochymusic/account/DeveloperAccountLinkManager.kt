@@ -85,7 +85,7 @@ class DeveloperAccountLinkManager @Inject constructor(
         ignoreUnknownKeys = true
     }
 
-    private val _shareWithDeveloper = MutableStateFlow(true)
+    private val _shareWithDeveloper = MutableStateFlow(false)
     val shareWithDeveloper: StateFlow<Boolean> = _shareWithDeveloper.asStateFlow()
 
     private val _pendingUnlink = MutableStateFlow(false)
@@ -107,25 +107,17 @@ class DeveloperAccountLinkManager @Inject constructor(
         scope.launch(Dispatchers.IO) {
             loadPersistedState()
 
-            // At app start: if an unlink is pending, retry immediately.
+            // At app start: if an unlink is pending from an earlier version, retry until cleared.
             if (_pendingUnlink.value) {
                 launchUnlinkAttempt()
-            } else {
-                // If already signed in with sharing ON and name/email hash changed since last send,
-                // schedule link_account once a heartbeat succeeds in this app session.
-                scheduleLinkIfNeeded(forceSend = false)
             }
 
-            // On every successful heartbeat in this session:
-            // 1. Retry any pending unlink until it succeeds.
-            // 2. Otherwise, if signed in and sharing is ON and details haven't been sent yet, link now.
+            // On every successful heartbeat in this session, retry any pending unlink until cleared.
             remoteConfigRepository.heartbeatSuccessCount
                 .drop(1)
                 .collect {
                     if (_pendingUnlink.value) {
                         launchUnlinkAttempt()
-                    } else {
-                        scheduleLinkIfNeeded(forceSend = false)
                     }
                 }
         }
@@ -135,7 +127,7 @@ class DeveloperAccountLinkManager @Inject constructor(
         val prefs = runCatching { context.developerAccountLinkDataStore.data.first() }.getOrNull()
         stateMutex.withLock {
             if (prefs != null) {
-                _shareWithDeveloper.value = prefs[ShareWithDeveloperKey] ?: true
+                _shareWithDeveloper.value = false
                 lastSentHash = prefs[LastSentHashKey].orEmpty()
                 _pendingUnlink.value = prefs[PendingUnlinkKey] ?: false
             }
@@ -148,21 +140,7 @@ class DeveloperAccountLinkManager @Inject constructor(
      * Enables sharing by default and triggers `link_account` once a heartbeat succeeds in this session.
      */
     fun onSignedInWithConsent() {
-        scope.launch(Dispatchers.IO) {
-            if (!isInitialized) loadPersistedState()
-            cancelUnlinkJob()
-            stateMutex.withLock {
-                _shareWithDeveloper.value = true
-                _pendingUnlink.value = false
-                runCatching {
-                    context.developerAccountLinkDataStore.edit { prefs ->
-                        prefs[ShareWithDeveloperKey] = true
-                        prefs[PendingUnlinkKey] = false
-                    }
-                }
-            }
-            scheduleLinkIfNeeded(forceSend = true)
-        }
+        // Developer email/name sharing has been removed; no-op.
     }
 
     /**

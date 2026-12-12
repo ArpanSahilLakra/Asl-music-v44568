@@ -5,7 +5,8 @@ import android.os.Environment
 import java.io.File
 
 fun getDownloadedApksDir(context: Context): File {
-    return File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "mochy_updates")
+    val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
+    return File(baseDir, "mochy_updates")
 }
 
 fun getDownloadedApkCount(context: Context): Int {

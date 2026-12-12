@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -28,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,8 +53,6 @@ import coil3.compose.SubcomposeAsyncImage
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.account.AccountState
 import com.mochyy.mochymusic.account.LocalAccountManager
-import com.mochyy.mochymusic.account.LocalDeveloperAccountLinkManager
-import com.mochyy.mochymusic.account.ShareAccountConsentDialog
 import com.mochyy.mochymusic.account.SignInResult
 import com.mochyy.mochymusic.backup.LocalDriveBackupManager
 import com.mochyy.mochymusic.firebase.CloudSyncRepository
@@ -78,15 +74,12 @@ fun AccountSettingsScreen(
     val accountManager = LocalAccountManager.current
     val driveBackupManager = LocalDriveBackupManager.current
     val cloudSyncRepository = LocalCloudSyncRepository.current
-    val developerAccountLinkManager = LocalDeveloperAccountLinkManager.current
 
     val accountState = accountManager?.accountState?.collectAsStateWithLifecycle()?.value ?: AccountState.Guest
     val firebaseUser = accountManager?.firebaseUser?.collectAsStateWithLifecycle()?.value
-    val shareWithDeveloper = developerAccountLinkManager?.shareWithDeveloper?.collectAsStateWithLifecycle()?.value ?: true
 
     var isWorking by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var pendingSignInIsReconnect by remember { mutableStateOf<Boolean?>(null) }
 
     val startGoogleSignIn: (Boolean) -> Unit = { isReconnect ->
         if (!isWorking && accountManager != null) {
@@ -118,18 +111,6 @@ fun AccountSettingsScreen(
                 }
             }
         }
-    }
-
-    pendingSignInIsReconnect?.let { isReconnect ->
-        ShareAccountConsentDialog(
-            onContinue = {
-                pendingSignInIsReconnect = null
-                startGoogleSignIn(isReconnect)
-            },
-            onCancel = {
-                pendingSignInIsReconnect = null
-            },
-        )
     }
 
     val cardContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -243,7 +224,7 @@ fun AccountSettingsScreen(
                                     Button(
                                         onClick = {
                                             if (isWorking) return@Button
-                                            pendingSignInIsReconnect = true
+                                            startGoogleSignIn(true)
                                         },
                                         enabled = !isWorking,
                                         modifier = Modifier
@@ -273,56 +254,6 @@ fun AccountSettingsScreen(
                             }
                         }
 
-                        // Developer name & email sharing switch (on by default after sign-in)
-                        if (developerAccountLinkManager != null) {
-                            Surface(
-                                color = subtleContainerColor,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        developerAccountLinkManager.setShareWithDeveloper(!shareWithDeveloper)
-                                    },
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.share_account_switch_title),
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            color = onSurface,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.share_account_switch_subtitle),
-                                            fontFamily = InterFontFamily,
-                                            fontSize = 12.sp,
-                                            color = onSurfaceVariant,
-                                            lineHeight = 16.sp,
-                                        )
-                                    }
-                                    Switch(
-                                        checked = shareWithDeveloper,
-                                        onCheckedChange = { checked ->
-                                            developerAccountLinkManager.setShareWithDeveloper(checked)
-                                        },
-                                        modifier = Modifier.testTag("share_developer_account_switch"),
-                                    )
-                                }
-                            }
-                        }
-
                         Text(
                             text = stringResource(R.string.account_sign_out_note),
                             fontFamily = InterFontFamily,
@@ -338,7 +269,8 @@ fun AccountSettingsScreen(
                                 scope.launch {
                                     accountManager.signOut(context)
                                     isWorking = false
-                                    TopToaster.show(context.getString(R.string.account_guest))
+                                    TopToaster.show(context.getString(R.string.account_signed_out))
+                                    navController.navigateUp()
                                 }
                             },
                             enabled = !isWorking,
@@ -382,14 +314,14 @@ fun AccountSettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = stringResource(R.string.account_guest),
+                                    text = stringResource(R.string.account_not_signed_in),
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp,
                                     color = onSurface,
                                 )
                                 Text(
-                                    text = stringResource(R.string.account_guest_subtitle),
+                                    text = stringResource(R.string.account_sign_in_subtitle),
                                     fontFamily = InterFontFamily,
                                     fontSize = 13.sp,
                                     color = onSurfaceVariant,
@@ -397,18 +329,11 @@ fun AccountSettingsScreen(
                             }
                         }
 
-                        Text(
-                            text = stringResource(R.string.account_developer_notice),
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            color = onSurfaceVariant,
-                        )
-
                         if (accountManager?.isGoogleSignInConfigured == true) {
                             Button(
                                 onClick = {
                                     if (isWorking) return@Button
-                                    pendingSignInIsReconnect = false
+                                    startGoogleSignIn(false)
                                 },
                                 enabled = !isWorking,
                                 modifier = Modifier
@@ -465,58 +390,6 @@ fun AccountSettingsScreen(
                     uid = firebaseUser.uid,
                     cloudSyncRepository = cloudSyncRepository,
                 )
-            }
-        } else {
-            // Honest info card for Email/Password Auth provider setup in Firebase Console
-            Spacer(Modifier.height(16.dp))
-            Surface(
-                color = cardContainerColor,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("email_auth_info_card"),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(subtleContainerColor),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.firebase_auth_email_info_title),
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = onSurface,
-                        )
-                        Text(
-                            text = stringResource(R.string.firebase_auth_email_info_body),
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            color = onSurfaceVariant,
-                            lineHeight = 18.sp,
-                        )
-                    }
-                }
             }
         }
 

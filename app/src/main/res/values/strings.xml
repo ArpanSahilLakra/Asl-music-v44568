@@ -508,6 +508,7 @@
     <string name="remote_update_fallback_browser">Opening update in browser…</string>
     <string name="remote_update_fallback_invalid_url">Opening download link in browser…</string>
     <string name="remote_update_fallback_verification_failed">Could not verify update. Opening in browser…</string>
+    <string name="remote_update_fallback_signature_mismatch">Update uses a different signing key. Back up, uninstall this version, and install the new APK from your browser.</string>
     <string name="remote_update_fallback_no_permission">Install permission needed. Opening in browser…</string>
     <string name="remote_update_fallback_download_failed">In-app download failed. Opening in browser…</string>
     <string name="remote_update_open_link_failed">Could not open link</string>
@@ -597,23 +598,31 @@
     <string name="performance_mode_on_desc">Always use lighter visuals, smaller caches, and shorter buffers</string>
     <string name="performance_mode_off_desc">Always keep full visuals and standard caches</string>
 
-    <!-- Optional Google Account & Drive Backup -->
+    <!-- Google Account & Drive Backup -->
     <string name="settings_account">Account</string>
-    <string name="account_guest">Guest</string>
-    <string name="account_guest_subtitle">Sign in optionally to show your Google profile and back up to your private Google Drive folder.</string>
+    <string name="account_not_signed_in">Sign in with Google</string>
+    <string name="account_sign_in_subtitle">Sign in with your Google account to sync your playlists, likes, and backups across devices.</string>
     <string name="account_sign_in_google">Sign in with Google</string>
-    <string name="account_continue_guest">Continue as guest</string>
     <string name="account_sign_out">Sign out</string>
+    <string name="account_signed_out">Signed out</string>
     <string name="account_signing_in">Signing in…</string>
     <string name="account_signed_in_as">Signed in</string>
-    <string name="account_developer_notice">Your name and email are shared with the app developer.</string>
-    <string name="account_first_launch_title">Sign in with Google</string>
-    <string name="account_first_launch_body">Sign in to keep your profile and back up your library, playlists, history, lyrics, and settings to your own Google Drive. You can also stay in guest mode and sign in later from Settings.</string>
-    <string name="account_sign_out_note">Signing out keeps all your local music, playlists, and settings on this device.</string>
+    <string name="account_sign_out_note">Signing out keeps your local downloads on this device and returns you to the sign-in screen.</string>
     <string name="account_sign_in_cancelled">Sign-in cancelled.</string>
-    <string name="account_sign_in_failed">Could not sign in with Google right now. You can continue as a guest.</string>
-    <string name="account_sign_in_no_account">No Google account found on this device.</string>
+    <string name="account_sign_in_failed">Could not sign in with Google right now. Please try again.</string>
+    <string name="account_sign_in_network_error">No internet connection. Please connect and try signing in again.</string>
+    <string name="account_sign_in_play_services">Google Play services is required for Google Sign-In. Please update or enable Google Play services on this device.</string>
+    <string name="account_sign_in_no_account">No Google account found on this device. Add a Google account in device Settings and try again.</string>
     <string name="account_not_configured">Google sign-in is not configured in this build.</string>
+
+    <!-- Animated ASL Beats Login Screen -->
+    <string name="login_badge_label">STUDIO SOUND • CLOUD SYNC</string>
+    <string name="login_hero_tagline">Feel every beat.\nYour music, synced everywhere.</string>
+    <string name="login_pill_audio">Hi-Res Audio</string>
+    <string name="login_pill_lyrics">Live Lyrics</string>
+    <string name="login_pill_sync">Cloud Sync</string>
+    <string name="login_continue_with_google">Continue with Google</string>
+    <string name="login_sync_footnote">Your playlists, likes &amp; settings sync automatically</string>
 
     <string name="drive_backup_section_title">Google Drive backup</string>
     <string name="drive_backup_switch_title">Back up to Google Drive</string>
@@ -644,8 +653,6 @@
     <string name="firebase_auth_connected_badge">Firebase Connected</string>
     <string name="firebase_auth_reconnect_title">Connect Firebase Cloud Sync</string>
     <string name="firebase_auth_reconnect_subtitle">Sign in with Google once more to activate real-time Firestore sync for your playlists, favorites, and settings.</string>
-    <string name="firebase_auth_email_info_title">Email &amp; Password Login</string>
-    <string name="firebase_auth_email_info_body">Google Sign-In is active and ready now. To enable Email/Password login as an additional provider, enable Email/Password in Firebase Console under Authentication &gt; Sign-in method.</string>
     <string name="cloud_sync_section_title">Firestore Cloud Sync</string>
     <string name="cloud_sync_section_subtitle">Syncs your playlists, favorite songs, and safe app settings across devices. AI API keys are never uploaded.</string>
     <string name="cloud_sync_playlists_label">Playlists</string>
@@ -659,12 +666,4 @@
     <string name="cloud_sync_last_synced">Last synced: %1$s</string>
     <string name="cloud_sync_never">Not synced yet</string>
     <string name="cloud_sync_completed_summary">Synced %1$d playlists &amp; %2$d favorites</string>
-
-    <!-- Developer Name & Email Sharing Notice & Settings Switch -->
-    <string name="share_account_dialog_title">Share your name and email?</string>
-    <string name="share_account_dialog_body">If you sign in, the app developer can see your Google name and email address in an admin screen. This is used for support and to stop abuse. Nothing else from your Google account is shared, and you can turn this off any time in Settings.</string>
-    <string name="share_account_dialog_continue">Continue</string>
-    <string name="share_account_dialog_cancel">Cancel</string>
-    <string name="share_account_switch_title">Share my name and email with the developer</string>
-    <string name="share_account_switch_subtitle">The developer can see your Google name and email to help with support and to stop abuse.</string>
 </resources>

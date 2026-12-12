@@ -368,59 +368,171 @@ suspend fun downloadApkFromUrl(
     }
 }
 
+enum class ApkVerificationResult {
+    VERIFIED,
+    SIGNATURE_MISMATCH,
+    INVALID_ARCHIVE,
+}
+
 /**
  * Verifies that [apk] belongs to this app's package and its signing certificate(s)
  * match the currently installed app.
+ *
+ * Uses a 3-tier extraction strategy so verification stays reliable across Android 9-12
+ * and OEM ROMs where `PackageManager.getPackageArchiveInfo(..., GET_SIGNING_CERTIFICATES)`
+ * can return null or empty `signingInfo`:
+ * 1. `GET_SIGNING_CERTIFICATES` (modern API 28+)
+ * 2. Legacy `GET_SIGNATURES` fallback
+ * 3. Cryptographically verified v1 JAR certificates from `AndroidManifest.xml` via `JarFile`
  */
-fun verifyApkSignatureMatchesInstalled(context: Context, apk: File): Boolean {
-    if (!apk.exists() || apk.length() <= 0L) return false
+fun verifyDownloadedUpdateApk(context: Context, apk: File): ApkVerificationResult {
+    if (!apk.exists() || apk.length() <= 0L) return ApkVerificationResult.INVALID_ARCHIVE
     return runCatching {
         val pm = context.packageManager
-        val installedInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(
-                context.packageName,
-                android.content.pm.PackageManager.PackageInfoFlags.of(
-                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
-                ),
-            )
+
+        val installedCerts = getInstalledAppCertSha256Set(pm, context.packageName)
+        if (installedCerts.isEmpty()) return@runCatching ApkVerificationResult.INVALID_ARCHIVE
+
+        val archiveInfoModern = getArchiveInfoCompat(pm, apk.absolutePath, useLegacySignatures = false)
+        val archiveInfoLegacy = if (archiveInfoModern == null || extractCertSha256Set(archiveInfoModern).isEmpty()) {
+            getArchiveInfoCompat(pm, apk.absolutePath, useLegacySignatures = true)
         } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            null
+        }
+        val archiveInfo = archiveInfoModern ?: archiveInfoLegacy ?: return@runCatching ApkVerificationResult.INVALID_ARCHIVE
+
+        if (archiveInfo.packageName != context.packageName) {
+            return@runCatching ApkVerificationResult.INVALID_ARCHIVE
         }
 
-        val archiveInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageArchiveInfo(
-                apk.absolutePath,
+        val archiveCerts = buildSet {
+            archiveInfoModern?.let { addAll(extractCertSha256Set(it)) }
+            archiveInfoLegacy?.let { addAll(extractCertSha256Set(it)) }
+            if (isEmpty()) {
+                addAll(extractVerifiedJarCertSha256Set(apk))
+            }
+        }
+        if (archiveCerts.isEmpty()) return@runCatching ApkVerificationResult.INVALID_ARCHIVE
+
+        if (installedCerts.intersect(archiveCerts).isNotEmpty()) {
+            ApkVerificationResult.VERIFIED
+        } else {
+            ApkVerificationResult.SIGNATURE_MISMATCH
+        }
+    }.getOrDefault(ApkVerificationResult.INVALID_ARCHIVE)
+}
+
+fun verifyApkSignatureMatchesInstalled(context: Context, apk: File): Boolean =
+    verifyDownloadedUpdateApk(context, apk) == ApkVerificationResult.VERIFIED
+
+private fun getInstalledAppCertSha256Set(
+    pm: android.content.pm.PackageManager,
+    packageName: String,
+): Set<String> {
+    val modernInfo = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                packageName,
                 android.content.pm.PackageManager.PackageInfoFlags.of(
                     android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
                 ),
             )
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(
-                apk.absolutePath,
-                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+            pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+    }.getOrNull()
+
+    val modernCerts = modernInfo?.let { extractCertSha256Set(it) }.orEmpty()
+    if (modernCerts.isNotEmpty()) return modernCerts
+
+    @Suppress("DEPRECATION")
+    val legacyInfo = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(
+                    android.content.pm.PackageManager.GET_SIGNATURES.toLong()
+                ),
             )
-        } ?: return@runCatching false
+        } else {
+            pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+        }
+    }.getOrNull()
 
-        if (archiveInfo.packageName != context.packageName) return@runCatching false
+    return legacyInfo?.let { extractCertSha256Set(it) }.orEmpty()
+}
 
-        val installedCerts = extractCertSha256Set(installedInfo)
-        val archiveCerts = extractCertSha256Set(archiveInfo)
-        installedCerts.isNotEmpty() && installedCerts == archiveCerts
-    }.getOrDefault(false)
+private fun getArchiveInfoCompat(
+    pm: android.content.pm.PackageManager,
+    apkPath: String,
+    useLegacySignatures: Boolean,
+): android.content.pm.PackageInfo? {
+    return runCatching {
+        @Suppress("DEPRECATION")
+        val flag = if (useLegacySignatures) {
+            android.content.pm.PackageManager.GET_SIGNATURES
+        } else {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apkPath,
+                android.content.pm.PackageManager.PackageInfoFlags.of(flag.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkPath, flag)
+        }
+    }.getOrNull()
 }
 
 private fun extractCertSha256Set(packageInfo: android.content.pm.PackageInfo): Set<String> {
-    val signingInfo = packageInfo.signingInfo ?: return emptySet()
-    val raw = signingInfo.apkContentsSigners
-    val signatures = if (!raw.isNullOrEmpty()) raw else signingInfo.signingCertificateHistory ?: emptyArray()
-    if (signatures.isEmpty()) return emptySet()
+    val result = linkedSetOf<String>()
     val md = java.security.MessageDigest.getInstance("SHA-256")
-    return signatures.map { sig ->
+
+    fun addSignatureBytes(bytes: ByteArray?) {
+        if (bytes == null || bytes.isEmpty()) return
         md.reset()
-        md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
-    }.toSet()
+        result.add(md.digest(bytes).joinToString("") { "%02x".format(it) })
+    }
+
+    val signingInfo = packageInfo.signingInfo
+    if (signingInfo != null) {
+        signingInfo.apkContentsSigners?.forEach { addSignatureBytes(it.toByteArray()) }
+        signingInfo.signingCertificateHistory?.forEach { addSignatureBytes(it.toByteArray()) }
+    }
+
+    if (result.isEmpty()) {
+        @Suppress("DEPRECATION")
+        packageInfo.signatures?.forEach { addSignatureBytes(it.toByteArray()) }
+    }
+
+    return result
+}
+
+private fun extractVerifiedJarCertSha256Set(apk: File): Set<String> {
+    return runCatching {
+        java.util.jar.JarFile(apk, true).use { jar ->
+            val manifestEntry = jar.getJarEntry("AndroidManifest.xml") ?: return@use emptySet()
+            // Reading the full entry triggers JarFile's built-in cryptographic signature verification.
+            jar.getInputStream(manifestEntry).use { stream ->
+                val buf = ByteArray(16 * 1024)
+                while (stream.read(buf) != -1) {
+                    // drain to populate certificates
+                }
+            }
+            val certs = manifestEntry.certificates
+            if (certs.isNullOrEmpty()) return@use emptySet()
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            certs.mapNotNull { cert ->
+                runCatching {
+                    md.reset()
+                    md.digest(cert.encoded).joinToString("") { "%02x".format(it) }
+                }.getOrNull()
+            }.toSet()
+        }
+    }.getOrDefault(emptySet())
 }
 
 suspend fun downloadApk(
@@ -495,6 +607,7 @@ fun createInstallApkIntent(context: Context, apk: File, newTask: Boolean = false
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", apk)
     return Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
+        clipData = android.content.ClipData.newRawUri("apk", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }

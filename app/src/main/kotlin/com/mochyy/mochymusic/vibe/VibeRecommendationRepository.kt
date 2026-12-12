@@ -258,9 +258,14 @@ class VibeRecommendationRepository @Inject constructor(
                 .flatMap { extractKeywords(it) }
                 .toSet()
 
+            val seedSongId = profile.seedSongId?.trim().orEmpty()
             val scored = candidates
                 .asSequence()
-                .filter { it.songId.isNotBlank() && it.songId !in excludeSongIds }
+                .filter {
+                    it.songId.isNotBlank() &&
+                        (seedSongId.isEmpty() || it.songId != seedSongId) &&
+                        it.songId !in excludeSongIds
+                }
                 .distinctBy { it.songId }
                 .distinctBy { "${it.title.lowercase().trim()}|${it.artist.lowercase().trim()}" }
                 .map { candidate ->
@@ -363,11 +368,10 @@ class VibeRecommendationRepository @Inject constructor(
                 .sortedByDescending { it.matchScore }
                 .toList()
 
-            // Diversity filter: cap songs per artist & per album
+            // Diversity filter: strictly cap songs per artist & per album
             val result = mutableListOf<VibeRecommendation>()
             val artistCounts = HashMap<String, Int>()
             val albumCounts = HashMap<String, Int>()
-            val overflow = mutableListOf<VibeRecommendation>()
 
             for (rec in scored) {
                 if (result.size >= limit) break
@@ -380,21 +384,6 @@ class VibeRecommendationRepository @Inject constructor(
                     result.add(rec)
                     artistCounts[primaryArtist] = artistCount + 1
                     if (albumKey.isNotBlank()) albumCounts[albumKey] = albumCount + 1
-                } else {
-                    overflow.add(rec)
-                }
-            }
-
-            // Fill remaining slots from overflow only if strict diversity left too few items
-            if (result.size < limit && overflow.isNotEmpty()) {
-                for (rec in overflow) {
-                    if (result.size >= limit) break
-                    val primaryArtist = rec.artist.substringBefore(",").trim().lowercase()
-                    val artistCount = artistCounts[primaryArtist] ?: 0
-                    if (artistCount < maxPerArtist + 1) {
-                        result.add(rec)
-                        artistCounts[primaryArtist] = artistCount + 1
-                    }
                 }
             }
 

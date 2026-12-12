@@ -1,6 +1,8 @@
 package com.mochyy.mochymusic.account
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -8,8 +10,11 @@ import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.datastore.preferences.core.edit
 import androidx.work.WorkManager
@@ -17,6 +22,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -198,20 +204,6 @@ class AccountManager @Inject constructor(
 
     fun getInMemoryIdToken(): String? = currentIdToken
 
-    fun markContinueAsGuest() {
-        _isFirstLaunchPromptHandled.value = true
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                context.dataStore.edit { prefs ->
-                    prefs[GoogleSignInPromptHandledKey] = true
-                    if (prefs[AccountModeKey].isNullOrBlank()) {
-                        prefs[AccountModeKey] = MODE_GUEST
-                    }
-                }
-            }
-        }
-    }
-
     /**
      * Separate silent auto-sign-in request using [GetGoogleIdOption] (returning users only).
      * Never mixed into the same [GetCredentialRequest] as [GetSignInWithGoogleOption].
@@ -230,9 +222,10 @@ class AccountManager @Inject constructor(
             .addCredentialOption(googleIdOption)
             .build()
 
+        val resolvedContext = activityContext.findActivityOrNull() ?: activityContext
         return try {
-            val response = CredentialManager.create(activityContext)
-                .getCredential(request = request, context = activityContext)
+            val response = CredentialManager.create(resolvedContext)
+                .getCredential(request = request, context = resolvedContext)
             val credential = response.credential
             if (credential is CustomCredential &&
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -264,27 +257,67 @@ class AccountManager @Inject constructor(
             return SignInResult.Error(context.getString(R.string.account_not_configured))
         }
 
-        val credentialManager = CredentialManager.create(activityContext)
+        val resolvedContext = activityContext.findActivityOrNull() ?: activityContext
+        val credentialManager = CredentialManager.create(resolvedContext)
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId).build()
-        val request = GetCredentialRequest.Builder()
+        val primaryRequest = GetCredentialRequest.Builder()
             .addCredentialOption(signInOption)
             .build()
 
-        val response = try {
+        val response: GetCredentialResponse = try {
             credentialManager.getCredential(
-                request = request,
-                context = activityContext,
+                request = primaryRequest,
+                context = resolvedContext,
             )
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google sign-in cancelled by user", e)
             return SignInResult.Cancelled
-        } catch (_: NoCredentialException) {
-            return SignInResult.Error(context.getString(R.string.account_sign_in_no_account))
-        } catch (e: GetCredentialException) {
-            Timber.tag(TAG).w("Google sign-in failed: %s", e.type)
-            return SignInResult.Error(context.getString(R.string.account_sign_in_failed))
         } catch (e: CancellationException) {
             throw e
+        } catch (primaryErr: GetCredentialException) {
+            Timber.tag(TAG).w("Primary Google sign-in failed (%s), trying fallback option", primaryErr.type)
+            // Fallback to GetGoogleIdOption (non-filtered) for devices/Play Services builds
+            // where GetSignInWithGoogleOption fails or returns no credentials.
+            val fallbackOption = GetGoogleIdOption.Builder()
+                .setServerClientId(serverClientId)
+                .setFilterByAuthorizedAccounts(false)
+                .build()
+            val fallbackRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(fallbackOption)
+                .build()
+            try {
+                credentialManager.getCredential(
+                    request = fallbackRequest,
+                    context = resolvedContext,
+                )
+            } catch (cancelErr: GetCredentialCancellationException) {
+                Log.w("Auth", "Google sign-in fallback cancelled by user", cancelErr)
+                return SignInResult.Cancelled
+            } catch (_: NoCredentialException) {
+                return SignInResult.Error(context.getString(R.string.account_sign_in_no_account))
+            } catch (fallbackErr: GetCredentialProviderConfigurationException) {
+                Timber.tag(TAG).w("Google sign-in provider unavailable: %s", fallbackErr.type)
+                return SignInResult.Error(context.getString(R.string.account_sign_in_play_services))
+            } catch (fallbackErr: GetCredentialUnsupportedException) {
+                Timber.tag(TAG).w("Google sign-in unsupported on device: %s", fallbackErr.type)
+                return SignInResult.Error(context.getString(R.string.account_sign_in_play_services))
+            } catch (fallbackErr: GetCredentialException) {
+                Timber.tag(TAG).w("Google sign-in fallback failed: %s", fallbackErr.type)
+                return SignInResult.Error(
+                    when (primaryErr) {
+                        is NoCredentialException -> context.getString(R.string.account_sign_in_no_account)
+                        is GetCredentialProviderConfigurationException,
+                        is GetCredentialUnsupportedException,
+                        -> context.getString(R.string.account_sign_in_play_services)
+                        else -> context.getString(R.string.account_sign_in_failed)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).w("Google sign-in fallback unexpected error: %s", e.javaClass.simpleName)
+                return SignInResult.Error(context.getString(R.string.account_sign_in_failed))
+            }
         } catch (e: Exception) {
             Timber.tag(TAG).w("Google sign-in unexpected error: %s", e.javaClass.simpleName)
             return SignInResult.Error(context.getString(R.string.account_sign_in_failed))
@@ -321,6 +354,8 @@ class AccountManager @Inject constructor(
             authResult.user
         } catch (e: CancellationException) {
             throw e
+        } catch (_: FirebaseNetworkException) {
+            return SignInResult.Error(context.getString(R.string.account_sign_in_network_error))
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "Firebase Auth signInWithCredential failed")
             return SignInResult.Error(context.getString(R.string.account_sign_in_failed))
@@ -388,12 +423,6 @@ class AccountManager @Inject constructor(
             }
         }
 
-        // Notify developer account link manager only after interactive sign-in with user consent.
-        // Never sends the Firebase/Google ID token, UID, or photo URL to Supabase.
-        if (fromInteractiveSignIn) {
-            developerAccountLinkManager.onSignedInWithConsent()
-        }
-
         // Kick off initial two-way Firestore cloud sync in the background.
         scope.launch(Dispatchers.IO) {
             cloudSyncRepository.syncNow()
@@ -456,6 +485,15 @@ class AccountManager @Inject constructor(
 
         // Unlink name & email in Supabase via unlink_account RPC (queues pending-unlink if offline).
         developerAccountLinkManager.onSignedOutOrAccountDeleted()
+    }
+
+    private fun Context.findActivityOrNull(): Activity? {
+        var current: Context? = this
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
     }
 
     private fun parseJwtClaimsSafely(idToken: String): JSONObject? {

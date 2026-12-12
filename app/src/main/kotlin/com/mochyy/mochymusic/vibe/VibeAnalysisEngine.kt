@@ -482,14 +482,18 @@ class VibeAnalysisEngine @Inject constructor(
             }
 
             val rawConfidence = VibeProfileParser.inferConfidenceScore(seed)
-            // Deterministic fallback is transparently capped below high AI confidence if audio features are absent
-            val adjustedConfidence = if (seed.liveTelemetry?.hasRealSpectrum == true || seed.bpm != null || !seed.lyricsExcerpt.isNullOrBlank()) {
-                rawConfidence.coerceAtMost(74)
-            } else {
-                rawConfidence.coerceAtMost(46)
+            val hasRichSignals = seed.liveTelemetry?.hasRealSpectrum == true &&
+                seed.bpm != null &&
+                !seed.lyricsExcerpt.isNullOrBlank()
+            val adjustedConfidence = when {
+                hasRichSignals -> rawConfidence.coerceIn(80, 85)
+                seed.liveTelemetry?.hasRealSpectrum == true || seed.bpm != null || !seed.lyricsExcerpt.isNullOrBlank() ->
+                    rawConfidence.coerceAtMost(74)
+                else -> rawConfidence.coerceAtMost(46)
             }
             val confidenceLevel = when {
-                adjustedConfidence >= 72 -> VibeConfidence.MEDIUM
+                adjustedConfidence >= 80 -> VibeConfidence.HIGH
+                adjustedConfidence >= 65 -> VibeConfidence.MEDIUM
                 else -> VibeConfidence.LOW
             }
 

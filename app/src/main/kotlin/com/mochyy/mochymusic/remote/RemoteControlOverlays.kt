@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.permissions.AppPermissionHelper
 import com.mochyy.mochymusic.permissions.FirstRunSetupOverlay
+import com.mochyy.mochymusic.ui.screens.auth.AslBeatsLoginScreen
 import com.mochyy.mochymusic.core.updater.canInstallPackages
 import com.mochyy.mochymusic.core.updater.clearDownloadedApks
 import com.mochyy.mochymusic.core.updater.createInstallApkIntent
@@ -86,8 +87,9 @@ import com.mochyy.mochymusic.core.updater.createInstallPermissionIntent
 import com.mochyy.mochymusic.core.updater.downloadApkFromUrl
 import com.mochyy.mochymusic.core.updater.downloadmanager.DownloadNotificationManager
 import com.mochyy.mochymusic.core.updater.formatBytes
+import com.mochyy.mochymusic.core.updater.ApkVerificationResult
 import com.mochyy.mochymusic.core.updater.isAllowedReleaseDownloadUrl
-import com.mochyy.mochymusic.core.updater.verifyApkSignatureMatchesInstalled
+import com.mochyy.mochymusic.core.updater.verifyDownloadedUpdateApk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -141,10 +143,15 @@ fun RemoteControlOverlayHost(
     val accountState = accountManager?.accountState?.collectAsState()?.value
         ?: com.mochyy.mochymusic.account.AccountState.Guest
     val accountLoaded = accountManager?.isLoaded?.collectAsState()?.value ?: true
-    val firstLaunchSignInHandled = accountManager?.isFirstLaunchPromptHandled?.collectAsState()?.value ?: true
     val freshInstallBackupOffer = driveBackupManager?.freshInstallBackupOffer?.collectAsState()?.value
     var isFirstLaunchSigningIn by remember { mutableStateOf(false) }
     var firstLaunchSignInError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountState) {
+        if (accountState is com.mochyy.mochymusic.account.AccountState.SignedIn) {
+            firstLaunchSignInError = null
+            isFirstLaunchSigningIn = false
+        }
+    }
     var confirmingFreshInstallRestore by remember { mutableStateOf(false) }
     var isRestoringFreshInstall by remember { mutableStateOf(false) }
     var activeInterstitialAd by remember { mutableStateOf<RemoteCustomAd?>(null) }
@@ -189,14 +196,23 @@ fun RemoteControlOverlayHost(
         }
     }
 
-    fun fallbackToBrowser(downloadUrl: String, toastResId: Int, optionalVersionCode: Int? = null) {
+    fun fallbackToBrowser(
+        downloadUrl: String,
+        toastResId: Int,
+        optionalVersionCode: Int? = null,
+        longToast: Boolean = false,
+    ) {
         cleanupDownloadedUpdate()
         isDownloadingUpdate = false
         isVerifyingUpdate = false
         updateDownloadProgress = 0f
         updateDownloadedBytes = 0L
         updateTotalBytes = -1L
-        Toast.makeText(context, context.getString(toastResId), Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            context,
+            context.getString(toastResId),
+            if (longToast) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+        ).show()
         if (optionalVersionCode != null && optionalVersionCode > 0) {
             repository.dismissOptionalUpdate(optionalVersionCode)
         }
@@ -296,15 +312,32 @@ fun RemoteControlOverlayHost(
 
             isDownloadingUpdate = false
             isVerifyingUpdate = true
-            val signatureValid = withContext(Dispatchers.IO) {
-                verifyApkSignatureMatchesInstalled(context, apkFile)
+            val verification = withContext(Dispatchers.IO) {
+                verifyDownloadedUpdateApk(context, apkFile)
             }
             isVerifyingUpdate = false
 
-            if (!signatureValid) {
-                runCatching { apkFile.delete() }
-                fallbackToBrowser(downloadUrl, R.string.remote_update_fallback_verification_failed, optionalVersionCode)
-                return@launch
+            when (verification) {
+                ApkVerificationResult.VERIFIED -> Unit
+                ApkVerificationResult.SIGNATURE_MISMATCH -> {
+                    runCatching { apkFile.delete() }
+                    fallbackToBrowser(
+                        downloadUrl = downloadUrl,
+                        toastResId = R.string.remote_update_fallback_signature_mismatch,
+                        optionalVersionCode = optionalVersionCode,
+                        longToast = true,
+                    )
+                    return@launch
+                }
+                ApkVerificationResult.INVALID_ARCHIVE -> {
+                    runCatching { apkFile.delete() }
+                    fallbackToBrowser(
+                        downloadUrl = downloadUrl,
+                        toastResId = R.string.remote_update_fallback_verification_failed,
+                        optionalVersionCode = optionalVersionCode,
+                    )
+                    return@launch
+                }
             }
 
             activeApkFile = apkFile
@@ -437,128 +470,50 @@ fun RemoteControlOverlayHost(
         return
     }
 
-    // Priority 4.75: Optional Google Sign-In prompt (shown once right after FirstRunSetupOverlay)
+    // Priority 4.75: Full-screen animated ASL Beats Google Sign-In gate (no guest mode)
     if (
         privacyConsentLoaded &&
         privacyConsentAccepted &&
         accountManager != null &&
         accountManager.isGoogleSignInConfigured &&
         accountLoaded &&
-        !firstLaunchSignInHandled &&
-        accountState is com.mochyy.mochymusic.account.AccountState.Guest
+        accountState !is com.mochyy.mochymusic.account.AccountState.SignedIn
     ) {
-        var showShareConsentBeforeFirstLaunchSignIn by remember { mutableStateOf(false) }
+        BackHandler(enabled = true) { /* Sign-in required to continue */ }
 
-        if (showShareConsentBeforeFirstLaunchSignIn) {
-            com.mochyy.mochymusic.account.ShareAccountConsentDialog(
-                onContinue = {
-                    showShareConsentBeforeFirstLaunchSignIn = false
-                    if (isFirstLaunchSigningIn) return@ShareAccountConsentDialog
-                    isFirstLaunchSigningIn = true
-                    firstLaunchSignInError = null
-                    coroutineScope.launch {
-                        when (val result = accountManager.signInWithGoogle(context)) {
-                            is com.mochyy.mochymusic.account.SignInResult.Success -> {
-                                isFirstLaunchSigningIn = false
-                                driveBackupManager?.checkFreshInstallBackupSilently()
-                            }
-                            com.mochyy.mochymusic.account.SignInResult.Cancelled -> {
-                                isFirstLaunchSigningIn = false
-                                firstLaunchSignInError = context.getString(R.string.account_sign_in_cancelled)
-                            }
-                            is com.mochyy.mochymusic.account.SignInResult.Error -> {
-                                isFirstLaunchSigningIn = false
-                                firstLaunchSignInError = result.message
-                            }
+        AslBeatsLoginScreen(
+            isSigningIn = isFirstLaunchSigningIn,
+            errorMessage = firstLaunchSignInError,
+            onSignInWithGoogle = {
+                if (isFirstLaunchSigningIn) return@AslBeatsLoginScreen
+                isFirstLaunchSigningIn = true
+                firstLaunchSignInError = null
+                coroutineScope.launch {
+                    when (val result = accountManager.signInWithGoogle(context)) {
+                        is com.mochyy.mochymusic.account.SignInResult.Success -> {
+                            isFirstLaunchSigningIn = false
+                            firstLaunchSignInError = null
+                            driveBackupManager?.checkFreshInstallBackupSilently()
+                        }
+                        com.mochyy.mochymusic.account.SignInResult.Cancelled -> {
+                            isFirstLaunchSigningIn = false
+                            firstLaunchSignInError = context.getString(R.string.account_sign_in_cancelled)
+                        }
+                        is com.mochyy.mochymusic.account.SignInResult.Error -> {
+                            isFirstLaunchSigningIn = false
+                            firstLaunchSignInError = result.message
                         }
                     }
-                },
-                onCancel = {
-                    showShareConsentBeforeFirstLaunchSignIn = false
-                },
-            )
-            return
-        }
-
-        AlertDialog(
-            onDismissRequest = {
-                if (!isFirstLaunchSigningIn) {
-                    firstLaunchSignInError = null
-                    accountManager.markContinueAsGuest()
                 }
             },
-            properties = DialogProperties(
-                dismissOnBackPress = !isFirstLaunchSigningIn,
-                dismissOnClickOutside = !isFirstLaunchSigningIn,
-            ),
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.account),
-                    contentDescription = stringResource(R.string.account_first_launch_title),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            },
-            title = {
-                Text(
-                    text = stringResource(R.string.account_first_launch_title),
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.account_first_launch_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = stringResource(R.string.account_developer_notice),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!firstLaunchSignInError.isNullOrBlank()) {
-                        Text(
-                            text = firstLaunchSignInError.orEmpty(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (isFirstLaunchSigningIn) return@Button
-                        showShareConsentBeforeFirstLaunchSignIn = true
-                    },
-                    enabled = !isFirstLaunchSigningIn,
-                    modifier = Modifier.testTag("first_launch_google_sign_in_button"),
-                ) {
-                    if (isFirstLaunchSigningIn) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.account_signing_in))
-                    } else {
-                        Text(stringResource(R.string.account_sign_in_google))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        firstLaunchSignInError = null
-                        accountManager.markContinueAsGuest()
-                    },
-                    enabled = !isFirstLaunchSigningIn,
-                    modifier = Modifier.testTag("first_launch_continue_guest_button"),
-                ) {
-                    Text(stringResource(R.string.account_continue_guest))
-                }
-            },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(1050f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
         )
         return
     }
@@ -921,7 +876,7 @@ private fun PrivacyNoticeDialog(
         },
         text = {
             Text(
-                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse. If you sign in with Google, your name and email are visible to the app developer for support.",
+                text = "ASL Beats sends a scrambled phone ID, phone model, Android and app version, whether music is playing, usage counts, crash reports, and feedback you write. These are used for statistics, support, and blocking abuse.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

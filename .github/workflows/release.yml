@@ -127,12 +127,17 @@ jobs:
             export EFFECTIVE_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             cp "$APK" app-release-unsigned.apk
             zip -d app-release-unsigned.apk "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
-            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app-release-unsigned.apk app-release-aligned.apk
+            if "$BUILD_TOOLS_DIR/zipalign" -P 16 -f 4 app-release-unsigned.apk app-release-aligned.apk 2>/dev/null; then
+              echo "Aligned APK with 16KB page alignment (-P 16)"
+            else
+              "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app-release-unsigned.apk app-release-aligned.apk
+            fi
             "$BUILD_TOOLS_DIR/apksigner" sign \
               --ks "$GITHUB_WORKSPACE/my-upload-key.jks" \
               --ks-pass env:KEYSTORE_PASSWORD \
               --ks-key-alias upload \
               --key-pass env:EFFECTIVE_KEY_PASSWORD \
+              --min-sdk-version 28 \
               --v1-signing-enabled true \
               --v2-signing-enabled true \
               --v3-signing-enabled true \

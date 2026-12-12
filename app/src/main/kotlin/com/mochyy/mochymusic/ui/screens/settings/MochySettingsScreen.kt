@@ -699,7 +699,7 @@ fun MochySettingsScreen(navController: NavController, pane: SettingsPane? = null
                                         Text(
                                             text = signedIn?.let { s ->
                                                 s.displayName.ifBlank { s.email }.ifBlank { stringResource(R.string.account_signed_in_as) }
-                                            } ?: stringResource(R.string.account_guest),
+                                            } ?: stringResource(R.string.account_not_signed_in),
                                             fontFamily = InterFontFamily,
                                             fontSize = 12.sp,
                                             color = Color.White.copy(alpha = 0.65f),
