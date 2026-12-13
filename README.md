@@ -1,4 +1,3 @@
-
 <div align="center">
 
 # 🎵 ASL Beats
@@ -21,13 +20,12 @@
 
 ## 📱 App Preview
 
-> *Add 3–4 app screenshots inside a `screenshots/` folder in your repository to display them below.*
-
 <p align="center">
-  <img src="screenshots/home.png" width="22%" alt="Home & Discovery" />
-  <img src="screenshots/player.png" width="22%" alt="Now Playing UI" />
-  <img src="screenshots/visualizer.png" width="22%" alt="Visualizer Studio" />
-  <img src="screenshots/ai_dj.png" width="22%" alt="AI DJ & Search" />
+  <img src="home.png" width="18%" alt="Home & Discovery" />
+  <img src="search.png" width="18%" alt="Smart & Hum Search" />
+  <img src="playlist.png" width="18%" alt="Playlists & Library" />
+  <img src="player.png" width="18%" alt="Now Playing UI" />
+  <img src="setting.png" width="18%" alt="Settings & Audio Engine" />
 </p>
 
 ---
