@@ -85,5 +85,5 @@ Engineered directly on top of AndroidX Media3 for studio-grade sound shaping:
 
 1. **Clone the repository:**
    ```bash
-   git clone [https://github.com/ArpanSahilLakra/Asl-music-v44568.git](https://github.com/ArpanSahilLakra/Asl-music-v44568.git)
+   git clone https://github.com/ArpanSahilLakra/Asl-music-v44568.git
    cd Asl-music-v44568
