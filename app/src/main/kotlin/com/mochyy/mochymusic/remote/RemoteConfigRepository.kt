@@ -404,7 +404,10 @@ class RemoteConfigRepository @Inject constructor(
         val wasVisible = _isAppVisible.value
         _isAppVisible.value = visible
         if (visible) {
-            triggerRefresh(force = false)
+            val prevAttempt = lastConfigAttemptMs.get()
+            val shouldForceForegroundRefresh = !wasVisible &&
+                (prevAttempt == 0L || (System.currentTimeMillis() - prevAttempt) >= FOREGROUND_REFRESH_DEBOUNCE_MS)
+            triggerRefresh(force = shouldForceForegroundRefresh)
             if (!wasVisible) {
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val prevElapsed = lastVisibilityHeartbeatElapsedMs.get()
@@ -884,18 +887,18 @@ class RemoteConfigRepository @Inject constructor(
             }
         }
         val homeItemsDeferred = async(Dispatchers.IO) {
-            httpGetJson("$baseUrl/rest/v1/home_items?select=*&order=sort_order.asc", apiKey)?.let { body ->
-                json.decodeFromString<List<RemoteHomeItem>>(body)
-            }
+            val body = httpGetJson("$baseUrl/rest/v1/home_items?select=*&order=sort_order.asc", apiKey)
+                ?: httpGetJson("$baseUrl/rest/v1/home_items?select=*", apiKey)
+            body?.let { decodeListLeniently<RemoteHomeItem>(it, "home_items") }
         }
         val announcementsDeferred = async(Dispatchers.IO) {
             httpGetJson("$baseUrl/rest/v1/announcements?select=*&order=created_at.desc", apiKey)?.let { body ->
-                json.decodeFromString<List<RemoteAnnouncement>>(body)
+                decodeListLeniently<RemoteAnnouncement>(body, "announcements")
             }
         }
         val customAdsDeferred = async(Dispatchers.IO) {
             httpGetJson("$baseUrl/rest/v1/custom_ads?select=*&order=created_at.desc", apiKey)?.let { body ->
-                json.decodeFromString<List<RemoteCustomAd>>(body)
+                decodeListLeniently<RemoteCustomAd>(body, "custom_ads")
             }
         }
 
@@ -1169,8 +1172,22 @@ class RemoteConfigRepository @Inject constructor(
         }
     }
 
+    private inline fun <reified T> decodeListLeniently(rawBody: String, tableName: String): List<T> {
+        val element = runCatching { json.parseToJsonElement(rawBody) }.onFailure { err ->
+            Timber.tag(TAG).w(err, "Failed to parse JSON array for %s", tableName)
+        }.getOrNull() ?: return emptyList()
+        val array = element as? JsonArray ?: return emptyList()
+        return array.mapNotNull { item ->
+            runCatching { json.decodeFromJsonElement<T>(item) }.onFailure { err ->
+                Timber.tag(TAG).w(err, "Skipping malformed row in %s", tableName)
+            }.getOrNull()
+        }
+    }
+
     /**
-     * Sends ONLY the `apikey` header (no `Authorization` header) with a 10-second timeout.
+     * Sends `apikey` header with a 10-second timeout.
+     * Omits `Authorization: Bearer` for Supabase `sb_publishable_*` keys (which are not JWTs),
+     * while preserving `Authorization: Bearer` for legacy JWT `anon` keys.
      */
     private fun httpGetJson(urlString: String, apiKey: String): String? {
         return runCatching {
@@ -1180,11 +1197,13 @@ class RemoteConfigRepository @Inject constructor(
                 readTimeout = TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("apikey", apiKey)
-                setRequestProperty("Authorization", "Bearer $apiKey")
+                if (!apiKey.startsWith("sb_publishable_", ignoreCase = true)) {
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
             }
             try {
                 if (connection.responseCode !in 200..299) {
-                    Timber.tag(TAG).d("Remote GET HTTP %d", connection.responseCode)
+                    Timber.tag(TAG).w("Remote GET HTTP %d for %s", connection.responseCode, URL(urlString).path)
                     return@runCatching null
                 }
                 connection.inputStream.bufferedReader().use { it.readText() }
@@ -1199,8 +1218,8 @@ class RemoteConfigRepository @Inject constructor(
     private data class HttpResponse(val code: Int, val body: String)
 
     /**
-     * Sends ONLY `apikey` + `Content-Type: application/json` headers (no `Authorization` header)
-     * with a 10-second timeout.
+     * Sends `apikey` + `Content-Type: application/json` headers with a 10-second timeout.
+     * Omits `Authorization: Bearer` for Supabase `sb_publishable_*` keys (not JWTs).
      */
     private fun httpPostRpc(urlString: String, apiKey: String, jsonBody: String): HttpResponse? {
         return runCatching {
@@ -1211,7 +1230,9 @@ class RemoteConfigRepository @Inject constructor(
                 readTimeout = TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("apikey", apiKey)
-                setRequestProperty("Authorization", "Bearer $apiKey")
+                if (!apiKey.startsWith("sb_publishable_", ignoreCase = true)) {
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
                 setRequestProperty("Content-Type", "application/json")
             }
             try {
@@ -1233,7 +1254,8 @@ class RemoteConfigRepository @Inject constructor(
     companion object {
         private const val TAG = "RemoteConfigRepo"
         private const val TIMEOUT_MS = 10_000
-        private const val MIN_REFRESH_INTERVAL_MS = 15L * 60L * 1000L
+        private const val MIN_REFRESH_INTERVAL_MS = 60L * 1000L
+        private const val FOREGROUND_REFRESH_DEBOUNCE_MS = 10L * 1000L
         private const val HEARTBEAT_INTERVAL_MS = 60L * 1000L
         private const val PLAY_PAUSE_MIN_INTERVAL_MS = 30L * 1000L
         private const val VISIBILITY_HEARTBEAT_DEBOUNCE_MS = 2_000L

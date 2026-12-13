@@ -302,6 +302,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var developerAccountLinkManager: com.mochyy.mochymusic.account.DeveloperAccountLinkManager
 
+    @Inject
+    lateinit var inactivityReengagementManager: com.mochyy.mochymusic.notifications.InactivityReengagementManager
+
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
 
@@ -367,6 +370,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         remoteConfigRepository.onAppVisibilityChanged(true)
+        inactivityReengagementManager.onAppActive()
     }
 
     override fun onStop() {

@@ -85,7 +85,7 @@ class DeveloperAccountLinkManager @Inject constructor(
         ignoreUnknownKeys = true
     }
 
-    private val _shareWithDeveloper = MutableStateFlow(false)
+    private val _shareWithDeveloper = MutableStateFlow(true)
     val shareWithDeveloper: StateFlow<Boolean> = _shareWithDeveloper.asStateFlow()
 
     private val _pendingUnlink = MutableStateFlow(false)
@@ -107,17 +107,21 @@ class DeveloperAccountLinkManager @Inject constructor(
         scope.launch(Dispatchers.IO) {
             loadPersistedState()
 
-            // At app start: if an unlink is pending from an earlier version, retry until cleared.
+            // At app start: retry any pending unlink first; otherwise link signed-in accounts if sharing is enabled.
             if (_pendingUnlink.value) {
                 launchUnlinkAttempt()
+            } else if (_shareWithDeveloper.value && firebaseAuth.currentUser != null) {
+                scheduleLinkIfNeeded(forceSend = false)
             }
 
-            // On every successful heartbeat in this session, retry any pending unlink until cleared.
+            // On every successful heartbeat in this session, retry any pending unlink or link until synced.
             remoteConfigRepository.heartbeatSuccessCount
                 .drop(1)
                 .collect {
                     if (_pendingUnlink.value) {
                         launchUnlinkAttempt()
+                    } else if (_shareWithDeveloper.value && firebaseAuth.currentUser != null) {
+                        scheduleLinkIfNeeded(forceSend = false)
                     }
                 }
         }
@@ -127,7 +131,7 @@ class DeveloperAccountLinkManager @Inject constructor(
         val prefs = runCatching { context.developerAccountLinkDataStore.data.first() }.getOrNull()
         stateMutex.withLock {
             if (prefs != null) {
-                _shareWithDeveloper.value = false
+                _shareWithDeveloper.value = prefs[ShareWithDeveloperKey] ?: true
                 lastSentHash = prefs[LastSentHashKey].orEmpty()
                 _pendingUnlink.value = prefs[PendingUnlinkKey] ?: false
             }
@@ -136,11 +140,39 @@ class DeveloperAccountLinkManager @Inject constructor(
     }
 
     /**
-     * Called immediately after a user signs in with Google (having accepted the pre-sign-in notice).
+     * Called immediately after a user signs in with Google.
      * Enables sharing by default and triggers `link_account` once a heartbeat succeeds in this session.
      */
     fun onSignedInWithConsent() {
-        // Developer email/name sharing has been removed; no-op.
+        scope.launch(Dispatchers.IO) {
+            if (!isInitialized) loadPersistedState()
+            cancelUnlinkJob()
+            stateMutex.withLock {
+                _shareWithDeveloper.value = true
+                _pendingUnlink.value = false
+                lastSentHash = ""
+                runCatching {
+                    context.developerAccountLinkDataStore.edit { prefs ->
+                        prefs[ShareWithDeveloperKey] = true
+                        prefs[PendingUnlinkKey] = false
+                        prefs.remove(LastSentHashKey)
+                    }
+                }
+            }
+            scheduleLinkIfNeeded(forceSend = true)
+        }
+    }
+
+    /**
+     * Called after silent auto-sign-in on app startup; respects the user's persisted toggle state.
+     */
+    fun onSilentSignIn() {
+        scope.launch(Dispatchers.IO) {
+            if (!isInitialized) loadPersistedState()
+            if (_shareWithDeveloper.value && !_pendingUnlink.value) {
+                scheduleLinkIfNeeded(forceSend = false)
+            }
+        }
     }
 
     /**

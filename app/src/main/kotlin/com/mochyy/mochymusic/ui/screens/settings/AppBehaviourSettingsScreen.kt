@@ -1,6 +1,11 @@
 package com.mochyy.mochymusic.ui.screens.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -22,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -179,6 +186,10 @@ private fun larpItems(): List<SettingsItem> {
 @Composable
 private fun generalItems(navController: NavController): List<SettingsItem> {
     val (offlineMode, onOfflineModeChange) = rememberPreference(OfflineModeKey, defaultValue = false)
+    val (aiRemindersEnabled, onAiRemindersChange) = rememberPreference(
+        com.mochyy.mochymusic.constants.AiReengagementNotificationsKey,
+        defaultValue = true,
+    )
     val (dataSaver, onDataSaverChange) = rememberPreference(DataSaverKey, defaultValue = false)
     val (dataSaverMobileOnly, onDataSaverMobileOnlyChange) = rememberPreference(DataSaverMobileOnlyKey, defaultValue = true)
     val (stopOnTaskRemoved, onStopOnTaskRemoved) = rememberPreference(StopPlaybackOnTaskRemovedKey, defaultValue = false)
@@ -193,6 +204,9 @@ private fun generalItems(navController: NavController): List<SettingsItem> {
     )
     var showPerformanceModeDialog by remember { mutableStateOf(false) }
     val perfContext = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* User preference is already saved; notifications will post once granted. */ }
 
     if (showPerformanceModeDialog) {
         val options = listOf(
@@ -297,6 +311,22 @@ private fun generalItems(navController: NavController): List<SettingsItem> {
             icon = painterResource(R.drawable.download),
             checked = offlineMode,
             onCheckedChange = onOfflineModeChange,
+        ),
+        switchItem(
+            key = "AI listening reminders",
+            title = stringResource(R.string.settings_ai_reminders),
+            description = stringResource(R.string.settings_ai_reminders_desc),
+            icon = rememberVectorPainter(Icons.Rounded.Notifications),
+            checked = aiRemindersEnabled,
+            onCheckedChange = { enabled ->
+                onAiRemindersChange(enabled)
+                if (enabled &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(perfContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
         ),
         // lighter streams and still covers, for metered plans; the second switch decides whether wi-fi counts too
         switchItem(

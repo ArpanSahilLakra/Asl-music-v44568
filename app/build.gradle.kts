@@ -16,8 +16,8 @@ android {
         applicationId = "com.mochyy.mochymusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 97
-        versionName = "1.5.3"
+        versionCode = 98
+        versionName = "1.6.0"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")

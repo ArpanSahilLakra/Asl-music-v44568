@@ -96,6 +96,7 @@ fun RemoteHomeSection(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 clockTickMs = System.currentTimeMillis()
+                repository.triggerRefresh(force = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -111,11 +112,11 @@ fun RemoteHomeSection(
     }
 
     val nowInstant = remember(clockTickMs) { Instant.ofEpochMilli(clockTickMs) }
-    val songOfDay = remember(snapshot, nowInstant) { snapshot.activeSongOfDay(nowInstant) }
+    val songsOfDay = remember(snapshot, nowInstant) { snapshot.activeSongsOfDay(nowInstant) }
     val banners = remember(snapshot, nowInstant) { snapshot.activeBanners(nowInstant) }
     val playlists = remember(snapshot, nowInstant) { snapshot.activePlaylists(nowInstant) }
 
-    if (songOfDay == null && banners.isEmpty() && playlists.isEmpty()) return
+    if (songsOfDay.isEmpty() && banners.isEmpty() && playlists.isEmpty()) return
 
     var loadingItemId by remember { mutableStateOf<String?>(null) }
 
@@ -173,8 +174,8 @@ fun RemoteHomeSection(
             .padding(vertical = 8.dp)
             .testTag("remote_home_section"),
     ) {
-        if (songOfDay != null) {
-            val itemKey = "sotd_${songOfDay.id.ifBlank { songOfDay.title }}"
+        songsOfDay.forEachIndexed { index, songOfDay ->
+            val itemKey = "sotd_${songOfDay.id.ifBlank { "${songOfDay.title}_$index" }}"
             val queries = songOfDay.songs.ifEmpty {
                 listOf(
                     listOfNotNull(
@@ -187,11 +188,15 @@ fun RemoteHomeSection(
                 item = songOfDay,
                 isLoading = loadingItemId == itemKey,
                 onPlay = {
-                    playRemoteSongs(
-                        itemKey = itemKey,
-                        queueTitle = songOfDay.title.ifBlank { "Song of the Day" },
-                        queries = queries.take(1),
-                    )
+                    if (songOfDay.songs.isEmpty() && safeExternalUriOrNull(songOfDay.linkUrl) != null) {
+                        openExternalUrlSafely(context, songOfDay.linkUrl)
+                    } else {
+                        playRemoteSongs(
+                            itemKey = itemKey,
+                            queueTitle = songOfDay.title.ifBlank { "Song of the Day" },
+                            queries = queries.take(1),
+                        )
+                    }
                 },
             )
         }
@@ -257,11 +262,18 @@ fun RemoteHomeSection(
                             item = playlist,
                             isLoading = loadingItemId == itemKey,
                             onClick = {
-                                playRemoteSongs(
-                                    itemKey = itemKey,
-                                    queueTitle = playlist.title.ifBlank { "Curated Playlist" },
-                                    queries = playlist.songs,
-                                )
+                                if (playlist.songs.isEmpty() && safeExternalUriOrNull(playlist.linkUrl) != null) {
+                                    openExternalUrlSafely(context, playlist.linkUrl)
+                                } else {
+                                    val fallbackQueries = playlist.songs.ifEmpty {
+                                        listOfNotNull(playlist.title.trim().takeIf { it.isNotEmpty() })
+                                    }
+                                    playRemoteSongs(
+                                        itemKey = itemKey,
+                                        queueTitle = playlist.title.ifBlank { "Curated Playlist" },
+                                        queries = fallbackQueries,
+                                    )
+                                }
                             },
                         )
                     }

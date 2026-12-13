@@ -1856,7 +1856,10 @@ fun HomeScreen(
                                 color = Color.White.copy(alpha = 0.9f),
                             )
                             androidx.compose.material3.FilledTonalButton(
-                                onClick = { viewModel.refresh() },
+                                onClick = {
+                                    viewModel.refresh()
+                                    homeRemoteRepo?.triggerRefresh(force = true)
+                                },
                                 modifier = Modifier.testTag("home_retry_button"),
                             ) {
                                 Text(text = stringResource(R.string.retry))

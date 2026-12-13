@@ -64,6 +64,9 @@ class App : Application(), SingletonImageLoader.Factory {
     @Inject
     lateinit var phoneLink: dagger.Lazy<com.mochyy.mochymusic.link.phone.PhoneLinkHost>
 
+    @Inject
+    lateinit var inactivityReengagementManager: com.mochyy.mochymusic.notifications.InactivityReengagementManager
+
     override fun onCreate() {
         // before super, because that's where hilt builds the database and the player caches
         com.mochyy.mochymusic.importer.transfer.TransferRestore.applyPending(this)
@@ -174,6 +177,14 @@ class App : Application(), SingletonImageLoader.Factory {
             runCatching {
                 com.google.android.gms.ads.MobileAds.initialize(this@App) {}
             }.onFailure { Timber.w(it, "Google Mobile Ads initialization skipped") }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
+            val remindersEnabled = runCatching {
+                dataStore.data.first()[AiReengagementNotificationsKey] ?: true
+            }.getOrDefault(true)
+            inactivityReengagementManager.setEnabled(remindersEnabled)
         }
     }
 
@@ -318,6 +329,15 @@ class App : Application(), SingletonImageLoader.Factory {
                 .distinctUntilChanged()
                 .collect { ipVersion ->
                     YouTube.ipVersion = ipVersion?.toEnum(defaultValue = IpVersion.AUTO) ?: IpVersion.AUTO
+                }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { it[AiReengagementNotificationsKey] ?: true }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    inactivityReengagementManager.setEnabled(enabled)
                 }
         }
     }

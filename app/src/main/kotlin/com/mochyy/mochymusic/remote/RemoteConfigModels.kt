@@ -14,10 +14,12 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.time.Instant
@@ -55,7 +57,9 @@ object FlexibleIdSerializer : KSerializer<String> {
 }
 
 /**
- * Decodes `songs` whether Supabase stores it as a JSON array of strings, null, or a newline-separated string.
+ * Decodes `songs` whether Supabase stores it as a JSON array of strings, a JSON array of song
+ * objects (`{"title": ..., "artist": ...}` / `{"query": ...}`), a JSON-encoded array string,
+ * null, or a newline-separated string.
  */
 object FlexibleStringListSerializer : KSerializer<List<String>> {
     private val listSerializer = ListSerializer(String.serializer())
@@ -67,18 +71,46 @@ object FlexibleStringListSerializer : KSerializer<List<String>> {
 
     override fun deserialize(decoder: Decoder): List<String> {
         val jsonDecoder = decoder as? JsonDecoder ?: return listSerializer.deserialize(decoder)
-        return when (val el = jsonDecoder.decodeJsonElement()) {
-            is JsonNull -> emptyList()
-            is JsonArray -> el.mapNotNull { item ->
-                (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return decodeElement(jsonDecoder.decodeJsonElement())
+    }
+
+    private fun decodeElement(el: kotlinx.serialization.json.JsonElement): List<String> = when (el) {
+        is JsonNull -> emptyList()
+        is JsonArray -> el.mapNotNull { item -> extractSongQuery(item) }
+        is JsonPrimitive -> {
+            val raw = el.contentOrNull?.trim().orEmpty()
+            if (raw.isEmpty()) {
+                emptyList()
+            } else if (raw.startsWith("[") && raw.endsWith("]")) {
+                runCatching { Json.parseToJsonElement(raw) }
+                    .getOrNull()
+                    ?.let { decodeElement(it) }
+                    ?: raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            } else {
+                raw.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
             }
-            is JsonPrimitive -> el.contentOrNull
-                ?.lines()
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            else -> emptyList()
         }
+        is JsonObject -> listOfNotNull(extractSongQuery(el))
+        else -> emptyList()
+    }
+
+    private fun extractSongQuery(item: kotlinx.serialization.json.JsonElement): String? = when (item) {
+        is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        is JsonObject -> {
+            val query = (item["query"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (item["song"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (item["name"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!query.isNullOrEmpty()) {
+                query
+            } else {
+                val title = (item["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val artist = (item["artist"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                listOf(title, artist).filter { it.isNotEmpty() }.joinToString(" ").takeIf { it.isNotEmpty() }
+            }
+        }
+        else -> null
     }
 }
 
@@ -181,21 +213,32 @@ data class RemoteFeatureFlag(
     @SerialName("message") val message: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RemoteHomeItem(
     @Serializable(with = FlexibleIdSerializer::class)
     @SerialName("id") val id: String = "",
     @SerialName("type") val type: String = "",
     @SerialName("title") val title: String = "",
-    @SerialName("subtitle") val subtitle: String? = null,
-    @SerialName("image_url") val imageUrl: String? = null,
-    @SerialName("link_url") val linkUrl: String? = null,
+    @SerialName("subtitle")
+    @JsonNames("description", "body")
+    val subtitle: String? = null,
+    @SerialName("image_url")
+    @JsonNames("image", "thumbnail_url", "cover_url")
+    val imageUrl: String? = null,
+    @SerialName("link_url")
+    @JsonNames("url", "action_url")
+    val linkUrl: String? = null,
     @Serializable(with = FlexibleStringListSerializer::class)
     @SerialName("songs") val songs: List<String> = emptyList(),
-    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("sort_order")
+    @JsonNames("order", "position")
+    val sortOrder: Int = 0,
     @SerialName("starts_at") val startsAt: String? = null,
     @SerialName("ends_at") val endsAt: String? = null,
-    @SerialName("active") val active: Boolean = true,
+    @SerialName("active")
+    @JsonNames("is_active", "enabled")
+    val active: Boolean = true,
 )
 
 @Serializable
@@ -332,14 +375,25 @@ data class RemoteConfigSnapshot(
             }
             .sortedBy { it.sortOrder }
 
-    fun activeBanners(nowInstant: Instant = Instant.now()): List<RemoteHomeItem> =
-        activeHomeItems(nowInstant).filter { it.type.equals("banner", ignoreCase = true) }
-
-    fun activePlaylists(nowInstant: Instant = Instant.now()): List<RemoteHomeItem> =
-        activeHomeItems(nowInstant).filter { it.type.equals("playlist", ignoreCase = true) }
+    fun activeSongsOfDay(nowInstant: Instant = Instant.now()): List<RemoteHomeItem> =
+        activeHomeItems(nowInstant).filter { it.type.trim().equals("song_of_day", ignoreCase = true) }
 
     fun activeSongOfDay(nowInstant: Instant = Instant.now()): RemoteHomeItem? =
-        activeHomeItems(nowInstant).firstOrNull { it.type.equals("song_of_day", ignoreCase = true) }
+        activeSongsOfDay(nowInstant).firstOrNull()
+
+    fun activePlaylists(nowInstant: Instant = Instant.now()): List<RemoteHomeItem> =
+        activeHomeItems(nowInstant).filter { it.type.trim().equals("playlist", ignoreCase = true) }
+
+    /**
+     * Includes explicit `banner` items plus any unrecognized/generic active home item types
+     * (so newly added Admin panel card types are never silently dropped).
+     */
+    fun activeBanners(nowInstant: Instant = Instant.now()): List<RemoteHomeItem> =
+        activeHomeItems(nowInstant).filter { item ->
+            val normalizedType = item.type.trim()
+            !normalizedType.equals("playlist", ignoreCase = true) &&
+                !normalizedType.equals("song_of_day", ignoreCase = true)
+        }
 
     fun nextUnseenAnnouncement(
         seenIds: Set<String>,
@@ -491,8 +545,8 @@ fun parseIsoInstantOrNull(raw: String?): Instant? {
     val normalized = normalizeIsoTimestamp(trimmed)
     return runCatching { OffsetDateTime.parse(normalized).toInstant() }.getOrNull()
         ?: runCatching { Instant.parse(normalized) }.getOrNull()
-        ?: runCatching { LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC) }.getOrNull()
-        ?: runCatching { LocalDate.parse(normalized).atTime(23, 59, 59).toInstant(ZoneOffset.UTC) }.getOrNull()
+        ?: runCatching { LocalDateTime.parse(normalized).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
+        ?: runCatching { LocalDate.parse(normalized).atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
 }
 
 private fun normalizeIsoTimestamp(raw: String): String {

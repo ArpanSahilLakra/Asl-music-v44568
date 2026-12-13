@@ -428,6 +428,13 @@ class AccountManager @Inject constructor(
             cloudSyncRepository.syncNow()
         }
 
+        // Link Google name and email in Supabase app_users (enabled by default; user can turn off in Settings > Account).
+        if (fromInteractiveSignIn) {
+            developerAccountLinkManager.onSignedInWithConsent()
+        } else {
+            developerAccountLinkManager.onSilentSignIn()
+        }
+
         return SignInResult.Success(signedIn)
     }
 

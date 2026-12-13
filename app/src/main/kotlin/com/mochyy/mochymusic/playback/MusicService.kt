@@ -361,6 +361,9 @@ class MusicService :
     @Inject
     lateinit var unifiedAiClient: com.mochyy.mochymusic.ai.UnifiedAiClient
 
+    @Inject
+    lateinit var inactivityReengagementManager: com.mochyy.mochymusic.notifications.InactivityReengagementManager
+
     private val sharedStreamingOkHttpClient: OkHttpClient by lazy {
         sharedOkHttpClient.newBuilder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -3534,6 +3537,9 @@ class MusicService :
             }
         }
         remoteConfigRepository.onPlaybackPlayingChanged(isPlaying)
+        if (isPlaying) {
+            inactivityReengagementManager.onPlaybackActive()
+        }
     }
 
     override fun onMediaItemTransition(

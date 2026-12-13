@@ -614,6 +614,8 @@
     <string name="account_sign_in_play_services">Google Play services is required for Google Sign-In. Please update or enable Google Play services on this device.</string>
     <string name="account_sign_in_no_account">No Google account found on this device. Add a Google account in device Settings and try again.</string>
     <string name="account_not_configured">Google sign-in is not configured in this build.</string>
+    <string name="account_share_developer_title">Share account details with developer</string>
+    <string name="account_share_developer_subtitle">Shares your Google name and email with the developer to help link your account for support. Turn off anytime to unlink.</string>
 
     <!-- Animated ASL Beats Login Screen -->
     <string name="login_badge_label">STUDIO SOUND • CLOUD SYNC</string>
@@ -670,4 +672,8 @@
     <string name="remote_update_unreadable_file">The update file could not be read. This phone may be too old for it, or the download is incomplete.</string>
     <string name="remote_update_try_again">Try again</string>
     <string name="remote_update_open_in_browser">Open in browser</string>
+    <string name="ai_reengagement_channel_name">AI Music Reminders</string>
+    <string name="ai_reengagement_channel_desc">Personalized reminders from ASL Beats AI when you have not listened for a while</string>
+    <string name="settings_ai_reminders">AI listening reminders</string>
+    <string name="settings_ai_reminders_desc">Send a friendly AI notification when you haven\'t played music for many hours or a day</string>
 </resources>

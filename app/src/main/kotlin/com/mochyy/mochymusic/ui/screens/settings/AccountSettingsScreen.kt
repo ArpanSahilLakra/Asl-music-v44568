@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import coil3.compose.SubcomposeAsyncImage
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.account.AccountState
 import com.mochyy.mochymusic.account.LocalAccountManager
+import com.mochyy.mochymusic.account.LocalDeveloperAccountLinkManager
 import com.mochyy.mochymusic.account.SignInResult
 import com.mochyy.mochymusic.backup.LocalDriveBackupManager
 import com.mochyy.mochymusic.firebase.CloudSyncRepository
@@ -74,9 +76,11 @@ fun AccountSettingsScreen(
     val accountManager = LocalAccountManager.current
     val driveBackupManager = LocalDriveBackupManager.current
     val cloudSyncRepository = LocalCloudSyncRepository.current
+    val developerAccountLinkManager = LocalDeveloperAccountLinkManager.current
 
     val accountState = accountManager?.accountState?.collectAsStateWithLifecycle()?.value ?: AccountState.Guest
     val firebaseUser = accountManager?.firebaseUser?.collectAsStateWithLifecycle()?.value
+    val shareWithDeveloper = developerAccountLinkManager?.shareWithDeveloper?.collectAsStateWithLifecycle()?.value ?: true
 
     var isWorking by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -377,6 +381,54 @@ fun AccountSettingsScreen(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.testTag("account_status_message"),
+                    )
+                }
+            }
+        }
+
+        // Developer account link toggle (ON by default; user can turn off anytime to unlink)
+        if (accountState is AccountState.SignedIn && developerAccountLinkManager != null) {
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                color = cardContainerColor,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable { developerAccountLinkManager.setShareWithDeveloper(!shareWithDeveloper) }
+                    .testTag("account_share_developer_row"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.account_share_developer_title),
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.account_share_developer_subtitle),
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            color = onSurfaceVariant,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                    Switch(
+                        checked = shareWithDeveloper,
+                        onCheckedChange = { developerAccountLinkManager.setShareWithDeveloper(it) },
+                        modifier = Modifier.testTag("account_share_developer_switch"),
                     )
                 }
             }
