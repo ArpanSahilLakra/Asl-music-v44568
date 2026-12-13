@@ -6,7 +6,7 @@
 
 [![GitHub Stars](https://img.shields.io/github/stars/ArpanSahilLakra/Asl-music-v44568?style=for-the-badge&color=gold)](https://github.com/ArpanSahilLakra/Asl-music-v44568/stargazers)
 [![Latest Release](https://img.shields.io/github/v/release/ArpanSahilLakra/Asl-music-v44568?style=for-the-badge&color=brightgreen)](https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/latest)
-[![License](https://img.shields.io/github/license/ArpanSahilLakra/Asl-music-v44568?style=for-the-badge&color=blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%2B%29-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 
