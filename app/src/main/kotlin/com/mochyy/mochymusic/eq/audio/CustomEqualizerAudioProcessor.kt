@@ -202,6 +202,8 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
     @Deprecated("Deprecated in Java")
     override fun flush() {
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "CustomEqualizerAudioProcessor.flush rate=$sampleRate ch=$channels active=${isActive()}")
         outputBuffer = EMPTY_BUFFER
         inputEnded = false
         tailPending = false
@@ -224,6 +226,8 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
     }
 
     override fun reset() {
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "CustomEqualizerAudioProcessor.reset rate=$sampleRate ch=$channels")
         flush()
         pendingFormat = AudioProcessor.AudioFormat.NOT_SET
         sampleRate = 0

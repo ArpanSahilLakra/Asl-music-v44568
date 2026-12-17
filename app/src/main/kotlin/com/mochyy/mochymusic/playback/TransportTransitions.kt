@@ -168,11 +168,18 @@ class TransportTransitions(
     // a seek, a stop or a new queue: drop any fade and put the volume back
     fun cancel() {
         if (phase == Phase.Idle && armed == null) return
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "transport.cancel phase=$phase armed=${armed != null}")
         stopFade()
     }
 
     private fun skip(previous: Boolean) {
         val player = host.player
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "transport.skip previous=$previous phase=$phase enabled=$enabled lengthMs=$lengthMs effect=$effect playWhenReady=${player.playWhenReady} canFade=${host.canFade()}",
+        )
         // the two songs cross over on two players; the crossfade drives both volumes from here, so this fade lets go without touching them
         if (player.playWhenReady && phase != Phase.Pausing && host.blendSkip(previous)) {
             stopFade(keepVolume = true)
@@ -363,6 +370,11 @@ class TransportTransitions(
     }
 
     private fun doSkip(player: ExoPlayer, previous: Boolean) {
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "transport.doSkip previous=$previous curIdx=${player.currentMediaItemIndex} posMs=${player.currentPosition} state=${player.playbackState} vol=${player.volume}",
+        )
         if (previous) {
             if (player.currentPosition > RestartAfterMs || !player.hasPreviousMediaItem()) player.seekTo(0) else player.seekToPreviousMediaItem()
         } else {

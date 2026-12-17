@@ -232,6 +232,8 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
 
     @Deprecated("Deprecated in Java")
     override fun flush() {
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "CrossmixTransitionAudioProcessor.flush role=${script?.role} scriptHeard=$scriptHeard rate=$sampleRate ch=$channels")
         outputBuffer = EmptyBuffer
         inputEnded = false
         clockValid = false
@@ -246,6 +248,8 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
 
     @Deprecated("Deprecated in Java")
     override fun reset() {
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "CrossmixTransitionAudioProcessor.reset rate=$sampleRate ch=$channels")
         flush()
         clear()
         sampleRate = 0

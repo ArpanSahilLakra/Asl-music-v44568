@@ -748,6 +748,7 @@ class MusicService :
 
     private var isAudioEffectSessionOpened = false
     private var openedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+    private var fadingAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private lateinit var hapticAudioProcessor: HapticAudioProcessor
 
@@ -1558,6 +1559,7 @@ class MusicService :
         playerEqProcessors[player] = eqProcessor
         playerInspectors[player] = inspector
         player.addAnalyticsListener(inspector)
+        attachAudioTraceListeners(player, role = if (publish) "primary" else "secondary")
         player.setPreferredAudioDevice(audioOutputs.preferredDevice())
 
         player.apply {
@@ -1573,6 +1575,78 @@ class MusicService :
             }
         if (publish) _playerFlow.value = player
         return player
+    }
+
+    // TODO(temp audio trace): temporary diagnostic logging for both players
+    private fun attachAudioTraceListeners(exoPlayer: ExoPlayer, role: String) {
+        fun stateName(state: Int): String = when (state) {
+            Player.STATE_IDLE -> "IDLE"
+            Player.STATE_BUFFERING -> "BUFFERING"
+            Player.STATE_READY -> "READY"
+            Player.STATE_ENDED -> "ENDED"
+            else -> "UNKNOWN($state)"
+        }
+        fun reasonName(reason: Int): String = when (reason) {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "USER_REQUEST"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "AUDIO_FOCUS_LOSS"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "AUDIO_BECOMING_NOISY"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "REMOTE"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "END_OF_MEDIA_ITEM"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG -> "SUPPRESSED_TOO_LONG"
+            else -> "UNKNOWN($reason)"
+        }
+        fun playerTag(): String = if (::player.isInitialized && exoPlayer === player) "primary($role)" else if (exoPlayer === secondaryPlayer) "secondary" else if (exoPlayer === fadingPlayer) "fading" else role
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                android.util.Log.i(
+                    "AudioTransitionTrace",
+                    "onIsPlayingChanged[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} isPlaying=$isPlaying state=${stateName(exoPlayer.playbackState)} posMs=${exoPlayer.currentPosition} vol=${exoPlayer.volume}",
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                android.util.Log.i(
+                    "AudioTransitionTrace",
+                    "onPlaybackStateChanged[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} state=${stateName(playbackState)} playWhenReady=${exoPlayer.playWhenReady} vol=${exoPlayer.volume}",
+                )
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                android.util.Log.i(
+                    "AudioTransitionTrace",
+                    "onPlayWhenReadyChanged[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} playWhenReady=$playWhenReady reason=${reasonName(reason)} vol=${exoPlayer.volume}",
+                )
+            }
+
+            override fun onVolumeChanged(volume: Float) {
+                android.util.Log.i(
+                    "AudioTransitionTrace",
+                    "onVolumeChanged[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} volume=$volume",
+                )
+            }
+        })
+        exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                android.util.Log.w(
+                    "AudioTransitionTrace",
+                    "onAudioUnderrun[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} bufferSize=$bufferSize bufferSizeMs=$bufferSizeMs elapsedMs=$elapsedSinceLastFeedMs",
+                )
+            }
+
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                android.util.Log.e(
+                    "AudioTransitionTrace",
+                    "onAudioSinkError[${playerTag()}] id=${exoPlayer.currentMediaItem?.mediaId} err=${audioSinkError.message}",
+                    audioSinkError,
+                )
+            }
+        })
     }
 
     // the usb dac switches, and when 32-bit float may pass: media3's float path skips every audio processor
@@ -1613,6 +1687,11 @@ class MusicService :
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "handleAudioFocusChange focusChange=$focusChange mixWithOtherApps=$mixWithOtherApps isPlaying=${if (::player.isInitialized) player.isPlaying else false} vol=${if (::player.isInitialized) player.volume else -1f}",
+        )
         // a callback still on its way after mixing let go of focus, it would pause us for the other app
         if (mixWithOtherApps) return
         when (focusChange) {
@@ -1693,6 +1772,11 @@ class MusicService :
         val request = audioFocusRequest ?: return false
         val result = audioManager.requestAudioFocus(request)
         hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "requestAudioFocus result=$result granted=$hasAudioFocus lastState=$lastAudioFocusState",
+        )
         // granted straight back after a duck: no GAIN callback follows, and the player stayed
         // at a fifth of its volume for good
         if (hasAudioFocus && lastAudioFocusState == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
@@ -1705,6 +1789,8 @@ class MusicService :
     private fun abandonAudioFocus() {
         // let go even after a short loss, or the request stays queued and android hands focus back later
         if (!::audioManager.isInitialized) return
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "abandonAudioFocus hasAudioFocus=$hasAudioFocus")
         audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         hasAudioFocus = false
     }
@@ -3369,13 +3455,24 @@ class MusicService :
             }
             return
         }
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "openAudioEffectSession prev=$openedAudioSessionId next=$sessionId fading=${fadingPlayer != null}",
+        )
         if (isAudioEffectSessionOpened && openedAudioSessionId != C.AUDIO_SESSION_ID_UNSET && openedAudioSessionId > 0) {
-            sendBroadcast(
-                Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, openedAudioSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-                },
-            )
+            if (fadingPlayer != null) {
+                // Keep the outgoing player's AudioEffect session open until cleanupCrossfade() releases it
+                closeFadingAudioEffectSession()
+                fadingAudioEffectSessionId = openedAudioSessionId
+            } else {
+                sendBroadcast(
+                    Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, openedAudioSessionId)
+                        putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                    },
+                )
+            }
         }
         isAudioEffectSessionOpened = true
         openedAudioSessionId = sessionId
@@ -3389,9 +3486,24 @@ class MusicService :
         )
     }
 
+    private fun closeFadingAudioEffectSession() {
+        val sessionId = fadingAudioEffectSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        fadingAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+        sendBroadcast(
+            Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+            },
+        )
+    }
+
     private fun closeAudioEffectSession() {
+        closeFadingAudioEffectSession()
         if (!isAudioEffectSessionOpened) return
         val sessionIdToClose = openedAudioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 } ?: player.audioSessionId
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "closeAudioEffectSession session=$sessionIdToClose")
         isAudioEffectSessionOpened = false
         openedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
         releaseLoudnessEnhancer()
@@ -3426,16 +3538,16 @@ class MusicService :
                 delay(100L)
                 waitedMs += 100L
             }
-            delay(300L)
             if (!player.isPlaying || player.currentMediaItem?.mediaId != songId) return@launch
             if (isCrossfading || crossmixDirector.isTransitioning ||
                 transport.isFading || isAlarmFading) return@launch
             if (castConnectionHandler?.isCasting?.value == true) return@launch
-            Timber.tag(TAG).i("Auto-advance audio refresh: volume=${player.volume} focus=$hasAudioFocus")
-            closeAudioEffectSession()
+            // TODO(temp audio trace)
+            android.util.Log.i(
+                "AudioTransitionTrace",
+                "refreshAudioAfterAutoAdvance(no-seek) song=$songId volume=${player.volume} focus=$hasAudioFocus session=${player.audioSessionId}",
+            )
             playerCrossmixProcessors[player]?.clear()
-            // seeking to the exact same position is ignored, so go back 100 ms
-            player.seekTo((player.currentPosition - 100L).coerceAtLeast(0L))
             player.volume = targetVolume()
             if (requestAudioFocus()) openAudioEffectSession()
         }
@@ -5816,6 +5928,11 @@ class MusicService :
         val warmBytes = if (isMetered || liteMode) 256L * 1024L else PrefetchBytes
         val youTubeFirst = skipBlend &&
             sourceModules.order.value.firstOrNull { sourceModules.isUsable(it) } == com.mochyy.mochymusic.modules.SourceModules.YouTubeId
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "prefetchNeighbours immediate=$immediate items=${itemsToPrefetch.map { it.mediaId }} warmBytes=$warmBytes skipBlend=$skipBlend",
+        )
 
         prefetchJob = scope.launch(Dispatchers.IO) {
             // Give the currently starting track priority on the network unless triggered at 60% progress
@@ -6059,6 +6176,12 @@ class MusicService :
         val nextPlayer = secondaryPlayer ?: return
         val currentPlayer = player
 
+        // TODO(temp audio trace)
+        android.util.Log.i(
+            "AudioTransitionTrace",
+            "performCrossfadeSwap durationMs=$durationMs outId=${currentPlayer.currentMediaItem?.mediaId} inId=${nextPlayer.currentMediaItem?.mediaId} inState=${nextPlayer.playbackState} inVol=${nextPlayer.volume} outVol=${currentPlayer.volume}",
+        )
+
         isCrossfading = true
         fadingPlayer = currentPlayer
         player = nextPlayer
@@ -6078,12 +6201,23 @@ class MusicService :
                     nextPlayer.removeListener(this)
                     return
                 }
-                // pause and resume both sides together; an old song that has played out stays put
+                // pause and resume both sides together on user pause; buffering must not pause the fading track
                 if (isPlaying) {
                     val finished = out.playbackState == Player.STATE_ENDED ||
                         (out.duration > 0 && out.currentPosition >= out.duration - 250)
                     if (!finished) out.play()
-                } else {
+                } else if (!nextPlayer.playWhenReady) {
+                    out.pause()
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val out = fadingPlayer
+                if (!isCrossfading || out == null) {
+                    nextPlayer.removeListener(this)
+                    return
+                }
+                if (!playWhenReady) {
                     out.pause()
                 }
             }
@@ -6191,6 +6325,8 @@ class MusicService :
     private fun cleanupCrossfade() {
         val old = fadingPlayer
         fadingPlayer = null
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "cleanupCrossfade oldId=${old?.currentMediaItem?.mediaId} fadingSession=$fadingAudioEffectSessionId")
         runCatching {
             old?.stop()
             old?.clearMediaItems()
@@ -6202,6 +6338,7 @@ class MusicService :
         old?.let(::unregisterEqualizer)
         fadingLoudnessEnhancer?.runCatching { release() }
         fadingLoudnessEnhancer = null
+        closeFadingAudioEffectSession()
         isCrossfading = false
         sleepTimer.notifySongTransition()
         prefetchNeighbours()
@@ -6683,12 +6820,23 @@ class MusicService :
                         incoming.removeListener(this)
                         return
                     }
-                    // pause and resume both sides together; an outgoing side that has played out stays put
+                    // pause and resume both sides together on user pause; buffering must not pause the outgoing side
                     if (isPlaying) {
                         val finished = out.playbackState == Player.STATE_ENDED ||
                             (out.duration > 0 && out.currentPosition >= out.duration - 250)
                         if (!finished) out.play()
-                    } else {
+                    } else if (!incoming.playWhenReady) {
+                        out.pause()
+                    }
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    val out = fadingPlayer
+                    if (!crossmixDirector.isTransitioning || out == null) {
+                        incoming.removeListener(this)
+                        return
+                    }
+                    if (!playWhenReady) {
                         out.pause()
                     }
                 }
@@ -6727,6 +6875,7 @@ class MusicService :
             if (fadingPlayer === outgoing) fadingPlayer = null
             fadingLoudnessEnhancer?.runCatching { release() }
             fadingLoudnessEnhancer = null
+            closeFadingAudioEffectSession()
             sleepTimer.notifySongTransition()
             refreshAudioAfterAutoAdvance()
         }

@@ -70,6 +70,8 @@ class CrossmixClockSink(
     }
 
     override fun flush() {
+        // TODO(temp audio trace)
+        android.util.Log.i("AudioTransitionTrace", "CrossmixClockSink.flush lastTimestampUs=$lastTimestampUs reqVol=$requestedVolume")
         lastTimestampUs = Long.MIN_VALUE
         spectrum?.flush()
         super.flush()
