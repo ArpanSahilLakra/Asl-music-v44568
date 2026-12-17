@@ -296,7 +296,7 @@ internal fun PlayerBottomCardStack(
                             dragAccum += -dy
                             val frac = (abs(dragAccum) / flipDistancePx).coerceIn(0f, 1f)
                             val target = if (deck.frontIndex == 0) frac else 1f - frac
-                            scope.launch { deck.flip.snapTo(target) }
+                            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { deck.flip.snapTo(target) }
                         }
                     }
 

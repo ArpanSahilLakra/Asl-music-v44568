@@ -201,7 +201,7 @@ private fun SongPreviewAudio(session: SongShareSession) {
     // set once the share's song has paused the app's own, so closing the share plays it again
     val pausedTheApp = remember { booleanArrayOf(false) }
     DisposableEffect(session) {
-        val preview = SongPreviewPlayer(context, playerConnection.service.shareDataSourceFactory())
+        val preview = SongPreviewPlayer(context, playerConnection.service.shareMediaSourceFactory())
         session.preview = preview
         onDispose {
             session.preview = null

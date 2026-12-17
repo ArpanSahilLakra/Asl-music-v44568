@@ -350,7 +350,9 @@ class PlayerConnection(
         currentMediaItemIndex.value = newPlayer.currentMediaItemIndex
         shuffleModeEnabled.value = newPlayer.shuffleModeEnabled
         repeatMode.value = newPlayer.repeatMode
+        error.value = newPlayer.playerError
         publishQueueSnapshot()
+        updateCanSkipPreviousAndNext()
 
         Timber.tag(TAG).d("Attached to new player instance: $newPlayer")
     }
@@ -775,9 +777,10 @@ class PlayerConnection(
     }
 
     private fun updateCanSkipPreviousAndNext() {
-        if (!player.currentTimeline.isEmpty) {
-            val window =
-                player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        if (!timeline.isEmpty && index in 0 until timeline.windowCount) {
+            val window = timeline.getWindow(index, Timeline.Window())
             canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                     !window.isLive ||
                     player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)

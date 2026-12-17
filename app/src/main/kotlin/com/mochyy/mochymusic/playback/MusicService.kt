@@ -1605,9 +1605,9 @@ class MusicService :
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            .setOnAudioFocusChangeListener { focusChange ->
+            .setOnAudioFocusChangeListener({ focusChange ->
                 handleAudioFocusChange(focusChange)
-            }
+            }, Handler(Looper.getMainLooper()))
             .setAcceptsDelayedFocusGain(true)
             .build()
     }
@@ -1642,6 +1642,7 @@ class MusicService :
 
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
+                transport.cancel()
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
                     player.pause()
@@ -1652,6 +1653,7 @@ class MusicService :
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasAudioFocus = false
+                transport.cancel()
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
                     player.pause()
@@ -2260,6 +2262,7 @@ class MusicService :
             return
         }
 
+        transport.cancel()
         abortCrossfade(restoreVolume = true)
         currentQueue = queue
         queueTitle = null
@@ -3579,7 +3582,7 @@ class MusicService :
         }
 
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-            val repeatMode = runBlocking { dataStore.get(RepeatModeKey, REPEAT_MODE_OFF) }
+            val repeatMode = dataStore.get(RepeatModeKey, REPEAT_MODE_OFF)
             if (repeatMode == REPEAT_MODE_ONE &&
                 previousMediaItemIndex != C.INDEX_UNSET &&
                 previousMediaItemIndex != player.currentMediaItemIndex) {
@@ -3631,7 +3634,7 @@ class MusicService :
         if (playbackState != Player.STATE_IDLE) clearStreamFailure()
 
         if (playbackState == Player.STATE_ENDED) {
-            val repeatMode = runBlocking { dataStore.get(RepeatModeKey, REPEAT_MODE_OFF) }
+            val repeatMode = dataStore.get(RepeatModeKey, REPEAT_MODE_OFF)
             if (repeatMode == REPEAT_MODE_ALL && player.mediaItemCount > 0) {
                 player.seekTo(0, 0)
                 player.prepare()
@@ -4180,6 +4183,7 @@ class MusicService :
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
 
+        transport.cancel()
         if (isCrossfading || fadingPlayer != null || secondaryPlayer != null) {
             abortCrossfade(restoreVolume = true)
         }
@@ -4755,7 +4759,10 @@ class MusicService :
         }.onFailure { Timber.tag(TAG).w(it, "Could not post playback error notification") }
     }
 
-    // the song share's preview and video read the song through this, so they hit the same cache and get the same links playback does
+    // the song share's preview and video read the song through shareMediaSourceFactory(), so they resolve local/authorized/module streams and hit the same cache playback does
+    fun shareMediaSourceFactory(): androidx.media3.exoplayer.source.MediaSource.Factory =
+        createMediaSourceFactory(announceResolvedSource = false, emitUnavailableNotice = false)
+
     fun shareDataSourceFactory(): DataSource.Factory = createDataSourceFactory()
 
     private fun createDataSourceFactory(): DataSource.Factory {
@@ -5010,7 +5017,10 @@ class MusicService :
         return true
     }
 
-    private fun createMediaSourceFactory(): androidx.media3.exoplayer.source.MediaSource.Factory {
+    private fun createMediaSourceFactory(
+        announceResolvedSource: Boolean = true,
+        emitUnavailableNotice: Boolean = true,
+    ): androidx.media3.exoplayer.source.MediaSource.Factory {
         val defaultFactory = DefaultMediaSourceFactory(
             createDataSourceFactory(),
             androidx.media3.extractor.DefaultExtractorsFactory(),
@@ -5032,15 +5042,17 @@ class MusicService :
                     },
                     fetcherAction = { mediaId ->
                         val forced = forcedRoutes.containsKey(mediaId)
-                        ((if (forced) null else deviceStream(mediaItem)) ?: routeStream(mediaId, mediaItem)).also { stream ->
+                        ((if (forced) null else deviceStream(mediaItem)) ?: routeStream(mediaId, mediaItem, emitUnavailableNotice)).also { stream ->
                             if (stream != null) playingStreams[mediaId] = stream else playingStreams.remove(mediaId)
                         }
                     },
                     onSourceResolved = { mediaId, source ->
                         resolvedStreamSources[mediaId] = source
-                        Handler(Looper.getMainLooper()).post {
-                            if (player.currentMediaItem?.mediaId == mediaId) {
-                                announceStreamSource(mediaId)
+                        if (announceResolvedSource) {
+                            Handler(Looper.getMainLooper()).post {
+                                if (player.currentMediaItem?.mediaId == mediaId) {
+                                    announceStreamSource(mediaId)
+                                }
                             }
                         }
                     }
@@ -5134,6 +5146,7 @@ class MusicService :
         eventTime: AnalyticsListener.EventTime,
         playbackStats: PlaybackStats,
     ) {
+        if (eventTime.timeline.isEmpty || eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
         val mediaItem = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
         val historyDurationMs = dataStore[HistoryDuration]?.times(1000f) ?: 30000f
 
@@ -5307,6 +5320,7 @@ class MusicService :
         playReporter.onSongStop()
         connectivityObserver.unregister()
         abandonAudioFocus()
+        transport.cancel()
         abortCrossfade(restoreVolume = false)
         releaseLoudnessEnhancer()
         crossmixDirector.release()
@@ -5355,6 +5369,7 @@ class MusicService :
         audioRefreshJob = null
         crossfadeJob?.cancel()
         crossfadeJob = null
+        transport.cancel()
         runCatching {
             fadingPlayer?.let { secondary ->
                 secondary.pause()
@@ -5944,6 +5959,7 @@ class MusicService :
 
     // starts targetIndex on a second player and crosses the two over in durationMs; the end-of-song crossfade and blended skips both come through here
     private fun crossfadeTo(targetIndex: Int, durationMs: Long, waitUntilReady: Boolean = false) {
+        transport.cancel()
         crossfadePrepareJob?.cancel()
         crossfadePrepareJob = null
         if (crossfadeJob?.isActive == true) {
@@ -5957,8 +5973,8 @@ class MusicService :
 
         val sourcePlayer = player
         val sourceMediaId = sourcePlayer.currentMediaItem?.mediaId
-        val savedRepeatMode = runBlocking { dataStore.get(RepeatModeKey, REPEAT_MODE_OFF) }
-        val savedShuffleEnabled = runBlocking { dataStore.get(ShuffleModeKey, false) }
+        val savedRepeatMode = sourcePlayer.repeatMode
+        val savedShuffleEnabled = sourcePlayer.shuffleModeEnabled
 
         val secPlayer = createExoPlayer(publish = false)
         secondaryPlayer = secPlayer
@@ -6153,16 +6169,19 @@ class MusicService :
                 cleanupCrossfade()
                 isCrossfading = false
                 runCatching {
-                    nextPlayer.volume = targetVolume()
-                    if (::player.isInitialized && !isAlarmFading && !transport.isFading) {
+                    if (player === nextPlayer) {
+                        if (!isAlarmFading && !transport.isFading) {
+                            nextPlayer.volume = targetVolume()
+                        }
+                        if (nextPlayer.playWhenReady && requestAudioFocus()) {
+                            openAudioEffectSession()
+                        }
+                    } else if (::player.isInitialized && !isAlarmFading && !transport.isFading && !isCrossfading) {
                         player.volume = targetVolume()
                     }
-                    if (nextPlayer.playWhenReady && requestAudioFocus()) {
-                        openAudioEffectSession()
-                    }
                 }
-                if (player === nextPlayer) {
-                    if (isActive) refreshAudioAfterAutoAdvance()
+                if (player === nextPlayer && isActive) {
+                    refreshAudioAfterAutoAdvance()
                 }
                 crossfadeJob = null
             }
@@ -6285,6 +6304,7 @@ class MusicService :
     private suspend fun routeStream(
         mediaId: String,
         mediaItem: androidx.media3.common.MediaItem? = null,
+        emitUnavailableNotice: Boolean = true,
     ): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         // offline: no provider is asked; the song plays if it's cached, and is skipped if not.
         // An imported file is never looked for online, even one whose file has gone missing.
@@ -6349,17 +6369,19 @@ class MusicService :
             }
         }
 
-        if (metadata != null) {
-            audioSourceResolver.resolve(metadata, emitUnavailableUiNotice = true)
-            notifyPlaybackError(
-                "Audio source unavailable",
-                "No authorized audio source matched \"${metadata.title}\". Choose a local file or open YouTube Music.",
-            )
-        } else {
-            notifyPlaybackError(
-                "Audio source unavailable",
-                "No authorized audio source is available for this track.",
-            )
+        if (emitUnavailableNotice) {
+            if (metadata != null) {
+                audioSourceResolver.resolve(metadata, emitUnavailableUiNotice = true)
+                notifyPlaybackError(
+                    "Audio source unavailable",
+                    "No authorized audio source matched \"${metadata.title}\". Choose a local file or open YouTube Music.",
+                )
+            } else {
+                notifyPlaybackError(
+                    "Audio source unavailable",
+                    "No authorized audio source is available for this track.",
+                )
+            }
         }
         throw com.mochyy.mochymusic.playback.custom.NoProviderException("Audio source unavailable")
     }

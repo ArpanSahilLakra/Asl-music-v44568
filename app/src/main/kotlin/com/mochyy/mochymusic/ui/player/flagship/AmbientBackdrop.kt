@@ -94,7 +94,7 @@ fun AmbientBackdrop(
                         }
                         onDrawBehind {
                             drawRect(deep)
-                            val t = step / StepsPerSecond * (2f * PI.toFloat() / LoopSeconds)
+                            val t = step / stepsPerSec * (2f * PI.toFloat() / LoopSeconds)
                             blobs.forEachIndexed { i, brush ->
                                 val cx = size.width * (0.25f + 0.5f * (i % 2) + 0.14f * sin(t * (i + 1) + i * 1.7f))
                                 val cy = size.height * (0.55f + 0.18f * i / 2f + 0.08f * cos(t * (i + 2) + i))

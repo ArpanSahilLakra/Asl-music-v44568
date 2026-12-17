@@ -25,7 +25,6 @@ import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.Size
-import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -64,6 +63,7 @@ import com.mochyy.mochymusic.ui.player.share.song.found
 import com.mochyy.mochymusic.ui.player.share.song.freshMusicVideo
 import com.mochyy.mochymusic.ui.player.share.song.trackFor
 import com.mochyy.mochymusic.utils.followAppProxy
+import com.music.innertube.models.YouTubeClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -164,7 +164,7 @@ internal suspend fun exportVideo(
     theme: ShareTheme,
     quality: ShareQuality,
     layers: ShareLayers,
-    songSource: DataSource.Factory,
+    songSource: MediaSource.Factory,
     job: ShareExportJob,
 ): File {
     val host = checkNotNull(session.offscreenHost) { "The share isn't on screen" }
@@ -191,7 +191,11 @@ internal suspend fun exportVideo(
         val frost = if (background != null && layers.card && layers.glass) cardFrost(session, width, height) else null
 
         val carrier = EditedMediaItem.Builder(
-            MediaItem.Builder().setUri(Uri.fromFile(carrierImage(context))).setImageDurationMs(session.windowLengthMs).build(),
+            MediaItem.Builder()
+                .setUri(Uri.fromFile(carrierImage(context)))
+                .setMimeType(MimeTypes.IMAGE_PNG)
+                .setImageDurationMs(session.windowLengthMs)
+                .build(),
         )
             .setFrameRate(fps)
             .setEffects(
@@ -230,7 +234,7 @@ internal suspend fun exportVideo(
         val out = newExportFile(context, "mp4")
         val sources = ShareMediaSources(
             songId = session.song.id,
-            song = DefaultMediaSourceFactory(songSource),
+            song = songSource,
             web = webSources(context, background?.headers.orEmpty()),
         )
         runTransformer(context, composition, out, sources, quality, fps, job, trackProgress = source == null)
@@ -254,8 +258,9 @@ private suspend fun videoBackground(session: SongShareSession, video: SongBackgr
         ShareVideoSource.MusicVideo -> session.musicVideo.found?.let { found ->
             val music = freshMusicVideo(found)
             val track = music.trackFor(1080) ?: return@let null
+            val mime = if (track.mimeType.contains("webm", ignoreCase = true)) MimeTypes.VIDEO_WEBM else MimeTypes.VIDEO_MP4
             val item = clippedItem(
-                MediaItem.Builder().setUri(track.url).setMimeType(MimeTypes.VIDEO_MP4),
+                MediaItem.Builder().setUri(track.url).setMimeType(mime),
                 music.videoMsAt(session.windowStartMs),
                 session.windowLengthMs,
             )
@@ -301,9 +306,13 @@ private class CarrierUnderVideo(private val size: Size) : VideoCompositorSetting
 
 private fun carrierImage(context: Context): File {
     val file = File(exportDir(context), "carrier.png")
-    if (!file.exists()) {
+    if (!file.exists() || file.length() == 0L) {
         val black = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) }
-        file.outputStream().use { black.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        try {
+            file.outputStream().use { black.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            black.recycle()
+        }
     }
     return file
 }
@@ -318,7 +327,41 @@ private fun newExportFile(context: Context, extension: String): File {
 }
 
 private fun webSources(context: Context, headers: Map<String, String>): MediaSource.Factory {
-    val http = OkHttpDataSource.Factory(OkHttpClient.Builder().followAppProxy().build()).setDefaultRequestProperties(headers)
+    val client = OkHttpClient.Builder()
+        .followAppProxy()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host
+            val isYouTubeMediaHost =
+                host.endsWith("googlevideo.com") ||
+                    host.endsWith("googleusercontent.com") ||
+                    host.endsWith("youtube.com") ||
+                    host.endsWith("youtube-nocookie.com") ||
+                    host.endsWith("ytimg.com")
+            if (!isYouTubeMediaHost || headers.containsKey("User-Agent")) {
+                return@addInterceptor chain.proceed(request)
+            }
+            val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
+            val isWeb =
+                clientParam.startsWith("WEB", ignoreCase = true) ||
+                    clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
+                    request.url.toString().contains("c=WEB", ignoreCase = true)
+            val userAgent = when {
+                isWeb -> YouTubeClient.USER_AGENT_WEB
+                clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
+                clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
+                clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
+                else -> YouTubeClient.USER_AGENT_WEB
+            }
+            val builder = request.newBuilder().header("User-Agent", userAgent)
+            if (isWeb) {
+                builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+                builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            }
+            chain.proceed(builder.build())
+        }
+        .build()
+    val http = OkHttpDataSource.Factory(client).setDefaultRequestProperties(headers)
     return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
 }
 
@@ -379,7 +422,11 @@ private suspend fun runTransformer(
             continuation.invokeOnCancellation {
                 // the gl thread lets go first, so the cancel never waits on a frame the main thread is about to be asked for
                 job.cancelled = true
-                Handler(Looper.getMainLooper()).post { built.cancel() }
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    built.cancel()
+                } else {
+                    Handler(Looper.getMainLooper()).post { built.cancel() }
+                }
                 out.delete()
             }
         }

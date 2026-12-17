@@ -37,8 +37,10 @@ fun Player.getQueueWindows(): List<Timeline.Window> {
     }
     val queue = ArrayDeque<Timeline.Window>()
     val queueSize = timeline.windowCount
-
     val currentMediaItemIndex: Int = currentMediaItemIndex
+    if (currentMediaItemIndex !in 0 until queueSize) {
+        return emptyList()
+    }
     queue.add(timeline.getWindow(currentMediaItemIndex, Timeline.Window()))
 
     var firstMediaItemIndex = currentMediaItemIndex
@@ -98,7 +100,8 @@ val Player.mediaItems: List<MediaItem>
         }
 
 fun Player.findNextMediaItemById(mediaId: String): MediaItem? {
-    for (i in currentMediaItemIndex until mediaItemCount) {
+    val start = currentMediaItemIndex.coerceAtLeast(0)
+    for (i in start until mediaItemCount) {
         if (getMediaItemAt(i).mediaId == mediaId) {
             return getMediaItemAt(i)
         }

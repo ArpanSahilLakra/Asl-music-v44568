@@ -128,8 +128,9 @@ internal fun ShareVideoLayer(
         ShareVideoSource.MusicVideo -> session.musicVideo.found?.let { music ->
             val track = music.trackFor(PreviewVideoShortSide) ?: return@let
             val start = music.videoMsAt(session.windowStartMs).coerceAtLeast(0L)
-            val item = remember(track.url, start, session.windowLengthMs) {
-                clippedItem(MediaItem.Builder().setUri(track.url).setMimeType(MimeTypes.VIDEO_MP4), start, session.windowLengthMs)
+            val item = remember(track.url, track.mimeType, start, session.windowLengthMs) {
+                val mime = if (track.mimeType.contains("webm", ignoreCase = true)) MimeTypes.VIDEO_WEBM else MimeTypes.VIDEO_MP4
+                clippedItem(MediaItem.Builder().setUri(track.url).setMimeType(mime), start, session.windowLengthMs)
             }
             LoopingVideo(item, music.streams.headers, playing, restartKey = loops, modifier = modifier)
         }

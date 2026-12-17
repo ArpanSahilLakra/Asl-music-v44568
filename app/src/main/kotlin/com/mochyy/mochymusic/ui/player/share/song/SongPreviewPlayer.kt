@@ -14,9 +14,8 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 
 // how often the player thread reports where the song is
 private const val ReportEveryMs = 40L
@@ -30,7 +29,7 @@ private object SharePreviewThread {
 }
 
 // the song playing under the share editor, looping the picked window; touched only on its own thread
-internal class SongPreviewPlayer(context: Context, dataSourceFactory: DataSource.Factory) {
+internal class SongPreviewPlayer(context: Context, mediaSourceFactory: MediaSource.Factory) {
     private val handler = SharePreviewThread.handler
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
@@ -64,7 +63,7 @@ internal class SongPreviewPlayer(context: Context, dataSourceFactory: DataSource
         handler.post {
             player = ExoPlayer.Builder(appContext)
                 .setLooper(handler.looper)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(mediaSourceFactory)
                 .build()
                 .apply {
                     // no audio focus: the share pauses the app's own playback itself and puts it back after
@@ -93,6 +92,7 @@ internal class SongPreviewPlayer(context: Context, dataSourceFactory: DataSource
                             .build(),
                     )
                     .build()
+                stop()
                 setMediaItem(clipped)
                 prepare()
                 playWhenReady = play

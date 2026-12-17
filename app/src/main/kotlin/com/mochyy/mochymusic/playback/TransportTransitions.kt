@@ -120,6 +120,10 @@ class TransportTransitions(
                 return@launch
             }
             settleTails(processor)
+            if (host.player !== player || player.currentMediaItem?.mediaId != songId) {
+                disarm()
+                return@launch
+            }
             finishPause(player, rewindTo = anchor)
         }
     }
@@ -131,7 +135,7 @@ class TransportTransitions(
             stopFade()
             return
         }
-        if (!shouldFade(player)) {
+        if (!shouldFade(player) || !scope.isActive) {
             stopFade()
             startPlayer(player)
             return
@@ -207,8 +211,16 @@ class TransportTransitions(
             // the swell waits until the next song is really heard: timed from the press, a slow start came in at full volume with no fade at all
             var waited = 0L
             while (waited < StartWaitMs && !(player.isPlaying && (player.currentMediaItemIndex != index || player.currentPosition < 1_000L))) {
+                if (host.player !== player || !player.playWhenReady || player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+                    stopFade()
+                    return@launch
+                }
                 delay(FrameMs)
                 waited += FrameMs
+            }
+            if (host.player !== player || !player.playWhenReady) {
+                stopFade()
+                return@launch
             }
             armIn(player, inMs)
             phase = Phase.Resuming
@@ -220,10 +232,19 @@ class TransportTransitions(
         phase = Phase.Resuming
         _playIntent.value = true
         job = scope.launch {
-            runFade(player, length) { p ->
+            val done = runFade(player, length) { p ->
+                if (!player.playWhenReady) return@runFade false
                 level = from + (1f - from) * smoothstep(p)
                 heard = level
                 true
+            }
+            if (!done) {
+                if (host.player === player) {
+                    stopFade()
+                } else {
+                    disarm()
+                }
+                return@launch
             }
             level = 1f
             applyLevel(player)
@@ -261,6 +282,7 @@ class TransportTransitions(
     private suspend fun runFade(player: ExoPlayer, length: Float, step: (Float) -> Boolean): Boolean {
         val start = System.nanoTime()
         while (true) {
+            if (host.player !== player) return false
             val p = ((System.nanoTime() - start) / 1_000_000f / length).coerceIn(0f, 1f)
             if (!step(p)) return false
             applyLevel(player)

@@ -969,7 +969,7 @@ fun MorphingCover(
                                 }
                             } finally {
                                 when {
-                                    swiping && lifted -> row.release(travelled, velocityTracker.calculateVelocity().x, spacing, flingPx, player)
+                                    swiping && lifted -> row.release(travelled, velocityTracker.calculateVelocity().x, spacing, flingPx, currentPlayerConnection?.player ?: player)
                                     swiping -> row.cancelDrag()
                                     // a touch that never became a swipe: anything it caught settles on its song again
                                     else -> row.letGo()
@@ -2085,9 +2085,15 @@ private fun CoverCanvasLayer(
         }
 
         val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
-        if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
+        if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) {
+            canvasArtwork = null
+            return@LaunchedEffect
+        }
         // data saver keeps the cover still, a canvas is a video loop
-        if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return@LaunchedEffect
+        if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) {
+            canvasArtwork = null
+            return@LaunchedEffect
+        }
 
         val cached = CanvasArtworkPlaybackCache.get(mediaId)
         if (cached != null) {

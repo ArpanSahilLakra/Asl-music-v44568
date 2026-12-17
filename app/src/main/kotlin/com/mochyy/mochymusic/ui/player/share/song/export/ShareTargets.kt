@@ -14,7 +14,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
-import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.source.MediaSource
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.ui.player.share.song.ShareLayers
 import com.mochyy.mochymusic.ui.player.share.song.SongShareKind
@@ -48,7 +48,7 @@ internal class ShareRequest(
     val session: SongShareSession,
     val theme: ShareTheme,
     val quality: ShareQuality,
-    val songSource: DataSource.Factory,
+    val songSource: MediaSource.Factory,
     val job: ShareExportJob,
 )
 

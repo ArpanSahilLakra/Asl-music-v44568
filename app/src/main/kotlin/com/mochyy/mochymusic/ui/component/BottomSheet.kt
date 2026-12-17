@@ -568,7 +568,7 @@ fun BottomSheet(
                                         totalHorizontalDrag += dragAmount.x
                                         sideSwipe?.onDrag(totalHorizontalDrag, size.width.toFloat())
                                         change.consume()
-                                    } else if (kotlin.math.abs(dragAmount.x) > kotlin.math.abs(dragAmount.y) && state.isCollapsed) {
+                                    } else if (!acted && !vertical && abs(dragSum.x) > commitPx * 0.5f && state.isCollapsed) {
                                         totalHorizontalDrag += dragAmount.x
                                         val handler = currentSideSwipe
                                         if (handler != null) {
@@ -578,13 +578,13 @@ fun BottomSheet(
                                             change.consume()
                                             return@detectSheetDrag
                                         }
-                                        val resistance = 1f - (kotlin.math.abs(state.horizontalOffset) / (size.width / 2f)).coerceIn(0f, 0.8f)
+                                        val resistance = 1f - (abs(state.horizontalOffset) / (size.width / 2f)).coerceIn(0f, 0.8f)
                                         state.horizontalOffset += dragAmount.x * resistance
                                     } else {
-                                        if ((dragAmount.y < -2f || pulledUp) && state.isCollapsed) {
+                                        if (!acted && pulledUp && state.isCollapsed) {
+                                            acted = true
                                             if (currentSwipeUpFollows) {
                                                 // the player rides the finger up out of the mini player, as slow or as fast as it goes
-                                                acted = true
                                                 holding = true
                                                 heldFromMini = true
                                                 state.hold()
@@ -681,8 +681,8 @@ fun BottomSheet(
                                                 (kotlin.math.abs(currentOffset) > size.width / 3f)
 
                                         if (shouldChangeSong && playerConnection != null) {
-                                            if (currentOffset > 0) playerConnection.player.seekToPreviousMediaItem()
-                                            else playerConnection.player.seekToNext()
+                                            if (currentOffset > 0) playerConnection.seekToPrevious()
+                                            else playerConnection.seekToNext()
                                         }
                                     }
 
@@ -977,14 +977,14 @@ class BottomSheetState(
     fun hold() {
         heldAt = animatable.value
         isHeld = true
-        coroutineScope.launch { animatable.stop() }
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.stop() }
     }
 
     // moves the held sheet with the finger (px, down positive), never past open or the mini player
     fun dragHeld(deltaPx: Float, density: Float) {
         heldAt = (heldAt - (deltaPx / density).dp).coerceIn(collapsedBound, expandedBound)
         val target = heldAt
-        coroutineScope.launch { animatable.snapTo(target) }
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.snapTo(target) }
     }
 
     // lets the sheet go at the finger's speed (px/s, down positive): a fast flick lands fast, a slow one eases in slowly, never past the end
@@ -1202,7 +1202,16 @@ fun rememberBottomSheetState(
             // running within a frame, and this then stands down
             delay(SheetSettleGraceMs)
             // launched on its own, so the next emission (the animation starting) can't cancel it
-            coroutineScope.launch { animatable.animateTo(target, PlayerSheetAnimationSpec) }
+            coroutineScope.launch {
+                val currentTarget = when (previousAnchor) {
+                    expandedAnchor -> state.expandedBound
+                    collapsedAnchor -> state.collapsedBound
+                    else -> state.dismissedBound
+                }
+                if (!state.isHeld && !animatable.isRunning && animatable.value != currentTarget) {
+                    animatable.animateTo(currentTarget, PlayerSheetAnimationSpec)
+                }
+            }
         }
     }
     return state

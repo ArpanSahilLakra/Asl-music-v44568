@@ -28,6 +28,7 @@ class PlaybackClock(
 ) : () -> Long {
     private var frameMs = Long.MIN_VALUE
     private var smoothed = 0.0
+    private var lastMediaId: String? = null
 
     // the last position the player reported, and about when that was true
     private var reportedMs = Long.MIN_VALUE
@@ -36,12 +37,19 @@ class PlaybackClock(
     override fun invoke(): Long {
         // choreographer pins this to the vsync while a frame runs, so every reader in a frame sees the same time
         val now = AnimationUtils.currentAnimationTimeMillis()
-        if (now != frameMs) advance(now)
+        val p = player()
+        val mediaId = p?.currentMediaItem?.mediaId
+        if (mediaId != lastMediaId) {
+            lastMediaId = mediaId
+            frameMs = Long.MIN_VALUE
+            reportedMs = Long.MIN_VALUE
+        }
+        if (now != frameMs) advance(now, p)
         return smoothed.toLong() + offsetMs()
     }
 
-    private fun advance(now: Long) {
-        val p = player() ?: return
+    private fun advance(now: Long, p: Player?) {
+        p ?: return
         val playing = p.isPlaying
         val speed = p.playbackParameters.speed
         val fresh = frameMs == Long.MIN_VALUE || now - frameMs !in 1..StaleMs

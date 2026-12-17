@@ -150,24 +150,34 @@ fun Modifier.glassRoot(state: GlassState, isActive: () -> Boolean = { true }): M
         val width = size.width.toInt()
         val height = size.height.toInt()
 
+        val existing = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { state.renderNode }
         val node: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && width > 0 && height > 0) {
-            glassNodeFor(state.renderNode, width, height)
+            glassNodeFor(existing, width, height)
         } else null
 
-        state.renderNode = node
+        if (existing !== node) {
+            state.renderNode = node
+        }
 
         onDrawWithContent {
             val drawContextCanvas = drawContext.canvas
 
-            if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isActive()) {
+            if (
+                node != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                drawContextCanvas.nativeCanvas.isHardwareAccelerated &&
+                isActive()
+            ) {
                 val nativeCanvas = glassNodeBeginRecording(node)
                 val composeCanvas = Canvas(nativeCanvas)
 
                 drawContext.canvas = composeCanvas
-                drawContent()
-
-                drawContext.canvas = drawContextCanvas
-                glassNodeEndRecording(node)
+                try {
+                    drawContent()
+                } finally {
+                    drawContext.canvas = drawContextCanvas
+                    glassNodeEndRecording(node)
+                }
 
                 if (glassNodeHasContent(node)) {
                     drawIntoCanvas { it.nativeCanvas.drawGlassNode(node) }

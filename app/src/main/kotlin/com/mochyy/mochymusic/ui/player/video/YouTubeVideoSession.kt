@@ -155,7 +155,11 @@ class YouTubeVideoSession internal constructor(context: Context, val videoId: St
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            main.post { failures += 1 }
+            seekStartedAt = 0L
+            main.post {
+                isStalled = false
+                failures += 1
+            }
         }
     }
 

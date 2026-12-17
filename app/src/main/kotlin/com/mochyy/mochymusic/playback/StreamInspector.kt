@@ -150,7 +150,7 @@ class StreamInspector : AnalyticsListener {
 
     private fun mediaIdOf(eventTime: AnalyticsListener.EventTime): String? {
         val timeline = eventTime.timeline
-        if (timeline.isEmpty || eventTime.windowIndex >= timeline.windowCount) return playingId
+        if (timeline.isEmpty || eventTime.windowIndex !in 0 until timeline.windowCount) return playingId
         return timeline.getWindow(eventTime.windowIndex, window).mediaItem.mediaId
     }
 

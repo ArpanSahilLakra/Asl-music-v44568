@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -209,7 +210,7 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
                 removeAll { it.step == gone.step }
                 add(gone)
             }
-        }.sortedBy { it.step }
+        }.distinctBy { it.uid }.sortedBy { it.step }
         if (row != slots) slots = row
     }
 
@@ -432,9 +433,8 @@ fun rememberSongCarousel(connection: PlayerConnection): SongCarousel {
 private fun SongCarouselFeed(carousel: SongCarousel, connection: PlayerConnection) {
     val queue by connection.queueSnapshot.collectAsState()
     val track by connection.uiState.trackInfo.collectAsState()
-    // in composition, so the slots move with the song in the very frame it changes
-    carousel.onQueue(queue, track)
-    LaunchedEffect(carousel, carousel.step) { carousel.settle() }
+    SideEffect { carousel.onQueue(queue, track) }
+    LaunchedEffect(carousel, queue, track) { carousel.settle() }
 }
 
 /**

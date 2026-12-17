@@ -93,11 +93,16 @@ internal const val HoldSlowFactor = 0.5f
  * Temporary speed while a skip button is held. Relative to the speed the user set (and keeping
  * their pitch), and always put back exactly as it was on release.
  */
-internal class HoldSpeed(private val player: androidx.media3.exoplayer.ExoPlayer) {
+internal class HoldSpeed(private val playerProvider: () -> androidx.media3.exoplayer.ExoPlayer) {
     private var saved: androidx.media3.common.PlaybackParameters? = null
+    private var heldPlayer: androidx.media3.exoplayer.ExoPlayer? = null
 
     fun start(factor: Float) {
-        val base = saved ?: player.playbackParameters.also { saved = it }
+        val player = playerProvider()
+        val base = saved ?: player.playbackParameters.also {
+            saved = it
+            heldPlayer = player
+        }
         player.playbackParameters = androidx.media3.common.PlaybackParameters(
             (base.speed * factor).coerceIn(0.25f, 4f),
             base.pitch,
@@ -106,8 +111,10 @@ internal class HoldSpeed(private val player: androidx.media3.exoplayer.ExoPlayer
 
     fun end() {
         val base = saved ?: return
+        val player = heldPlayer ?: playerProvider()
         saved = null
-        player.playbackParameters = base
+        heldPlayer = null
+        runCatching { player.playbackParameters = base }
     }
 }
 
@@ -120,7 +127,7 @@ fun PlayerTransportRow(
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
 
-    val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.player) }
+    val holdSpeed = remember(playerConnection) { HoldSpeed { playerConnection.player } }
     // A hold that outlives the row (the player closed under the finger) still lets go.
     androidx.compose.runtime.DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
     val hold = remember(holdSpeed) {
@@ -152,7 +159,7 @@ fun PlayerTransportRow(
                     playerConnection.player.seekTo(0, 0)
                     playerConnection.player.playWhenReady = true
                 } else {
-                    playerConnection.player.playWhenReady = !playerConnection.player.playWhenReady
+                    playerConnection.togglePlayPause()
                 }
             },
             onNext = playerConnection::seekToNext,

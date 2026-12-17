@@ -211,7 +211,7 @@ private class ForegroundProgram(private val frameAt: (Long) -> FrameImage?) : Ba
             if (foregroundTexture == -1) foregroundTexture = GlUtil.generateTexture()
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            if (frame != null) {
+            if (frame != null && !frame.bitmap.isRecycled) {
                 GlUtil.setTexture(foregroundTexture, frame.bitmap)
                 program.setFloatUniform("uForegroundScaleX", frame.width.toFloat() / frame.bitmap.width)
                 program.setFloatUniform("uHasForeground", 1f)

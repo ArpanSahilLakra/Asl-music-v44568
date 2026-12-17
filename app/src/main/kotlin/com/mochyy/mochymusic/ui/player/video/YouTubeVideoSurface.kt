@@ -171,22 +171,26 @@ fun YouTubeVideoSurface(
         val horizontal = LetterboxStabilizer()
         val zoomSpec = tween<Float>(BarZoomMs, easing = FastOutSlowInEasing)
         var read = false
-        while (isActive) {
-            delay(SampleIntervalMs)
-            // a paused frame never changes, so it's read once and then left alone
-            if ((read && !playing) || !textureView.isAvailable) continue
-            if (runCatching { textureView.getBitmap(sample) }.isFailure) continue
-            sample.getPixels(pixels, 0, SampleSize, 0, 0, SampleSize, SampleSize)
-            read = true
+        try {
+            while (isActive) {
+                delay(SampleIntervalMs)
+                // a paused frame never changes, so it's read once and then left alone
+                if ((read && !playing) || !textureView.isAvailable) continue
+                if (runCatching { textureView.getBitmap(sample) }.isFailure) continue
+                sample.getPixels(pixels, 0, SampleSize, 0, 0, SampleSize, SampleSize)
+                read = true
 
-            val reading = VideoLetterbox.analyze(pixels, SampleSize, SampleSize)
-            val now = SystemClock.uptimeMillis()
-            if (vertical.offer(reading.vertical, now)) launch { barInsetY.animateTo(vertical.inset, zoomSpec) }
-            if (horizontal.offer(reading.horizontal, now)) launch { barInsetX.animateTo(horizontal.inset, zoomSpec) }
-            currentOnAmbient?.invoke(edgeColors(pixels, SampleSize, horizontal.inset, vertical.inset))
-            currentOnFrameColors?.invoke(
-                com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, SampleSize, SampleSize, horizontal.inset, vertical.inset)
-            )
+                val reading = VideoLetterbox.analyze(pixels, SampleSize, SampleSize)
+                val now = SystemClock.uptimeMillis()
+                if (vertical.offer(reading.vertical, now)) launch { barInsetY.animateTo(vertical.inset, zoomSpec) }
+                if (horizontal.offer(reading.horizontal, now)) launch { barInsetX.animateTo(horizontal.inset, zoomSpec) }
+                currentOnAmbient?.invoke(edgeColors(pixels, SampleSize, horizontal.inset, vertical.inset))
+                currentOnFrameColors?.invoke(
+                    com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, SampleSize, SampleSize, horizontal.inset, vertical.inset)
+                )
+            }
+        } finally {
+            sample.recycle()
         }
     }
 

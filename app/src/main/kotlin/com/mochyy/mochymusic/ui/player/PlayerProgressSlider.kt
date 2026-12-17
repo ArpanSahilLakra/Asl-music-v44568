@@ -108,17 +108,33 @@ fun PlayerProgressSlider(
     val durationKnown by remember {
         derivedStateOf { progress.value.duration.let { it != C.TIME_UNSET && it > 0L } }
     }
-    val rangeEnd by remember { derivedStateOf { if (durationKnown) progress.value.duration.toFloat() else 0f } }
-    val sliderState = remember(rangeEnd) {
-        val start = Snapshot.withoutReadObservation { sliderPosition ?: pendingSeek ?: progress.value.position }
-        SliderState(valueRange = 0f..rangeEnd).also { it.value = start.toFloat() }
+    val sliderState = remember {
+        val initial = Snapshot.withoutReadObservation { progress.value }
+        val end = initial.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.toFloat() ?: 0f
+        SliderState(valueRange = 0f..1f).also {
+            it.value = if (end > 0f) (initial.position.toFloat() / end).coerceIn(0f, 1f) else 0f
+        }
+    }
+    LaunchedEffect(playerConnection) {
+        var previousMediaId: String? = null
+        playerConnection.uiState.trackInfo.collect { info ->
+            if (previousMediaId != null && info.mediaId != previousMediaId) {
+                pendingSeek = null
+                sliderPosition = null
+                sliderState.value = 0f
+            }
+            previousMediaId = info.mediaId
+        }
     }
     LaunchedEffect(active, sliderState) {
         if (!active) return@LaunchedEffect
         progressFlow.collect { latest ->
             progress.value = latest
             pendingSeek?.let { if (abs(latest.position - it) < SeekLandedMs) pendingSeek = null }
-            if (sliderPosition == null) sliderState.value = (pendingSeek ?: latest.position).toFloat()
+            if (sliderPosition == null) {
+                val end = latest.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.toFloat() ?: 0f
+                sliderState.value = if (end > 0f) ((pendingSeek ?: latest.position).toFloat() / end).coerceIn(0f, 1f) else 0f
+            }
         }
     }
     // a seek the player never confirms (a failed stream, a song change) stops holding the bar after a moment
@@ -128,17 +144,21 @@ fun PlayerProgressSlider(
         pendingSeek = null
     }
     sliderState.onValueChange = { raw ->
-        val position = raw.toLong()
-        sliderPosition = position
-        sliderState.value = position.toFloat()
+        val end = progress.value.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        if (end > 0L) {
+            val fraction = raw.coerceIn(0f, 1f)
+            sliderPosition = (fraction * end).toLong()
+            sliderState.value = fraction
+        }
     }
     sliderState.onValueChangeFinished = {
         sliderPosition?.let { target ->
-            playerConnection.player.seekTo(target)
+            playerConnection.seekTo(target)
             pendingSeek = target
         }
         sliderPosition = null
-        sliderState.value = (pendingSeek ?: progress.value.position).toFloat()
+        val end = progress.value.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.toFloat() ?: 0f
+        sliderState.value = if (end > 0f) ((pendingSeek ?: progress.value.position).toFloat() / end).coerceIn(0f, 1f) else 0f
     }
     val transport = playerConnection.uiState.transportState.collectAsStateWithLifecycle()
     val transportState = transport.value
@@ -223,6 +243,7 @@ fun PlayerProgressSlider(
     ) {
         Slider(
             state = sliderState,
+            enabled = durationKnown,
             interactionSource = trackInteractionSource,
             thumb = { Spacer(modifier = Modifier.size(0.dp)) },
             track = {

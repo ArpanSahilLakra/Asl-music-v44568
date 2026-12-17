@@ -55,10 +55,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
-import androidx.media3.datasource.DataSource
+import androidx.media3.common.ParserException
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.transformer.ExportException
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.playback.custom.NoProviderException
 import com.mochyy.mochymusic.ui.component.AppSwitch
 import com.mochyy.mochymusic.ui.component.PopupSheetState
 import com.mochyy.mochymusic.ui.component.SheetPillButton
@@ -83,7 +87,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
-import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import com.mochyy.mochymusic.ui.component.RemoteFocus
 
 // "Share to": the finished picture, the three apps, and export and share for everything else
@@ -109,7 +118,7 @@ private class SendState(val session: SongShareSession) {
     var scope: CoroutineScope? = null
     var context: Context? = null
     var theme: ShareTheme? = null
-    var songSource: DataSource.Factory? = null
+    var songSource: MediaSource.Factory? = null
     private var running: Job? = null
 
     val working: Boolean get() = job != null
@@ -117,12 +126,17 @@ private class SendState(val session: SongShareSession) {
     fun start(work: suspend ShareRequest.() -> Int?) {
         if (working) return
         val scope = scope ?: return
+        val activeSongSource = songSource
+        if (activeSongSource == null) {
+            note = R.string.song_share_failed_retry
+            return
+        }
         val request = ShareRequest(
             context = context ?: return,
             session = session,
             theme = theme ?: return,
             quality = quality ?: ShareQuality.FullHd,
-            songSource = songSource ?: return,
+            songSource = activeSongSource,
             job = ShareExportJob(),
         )
         job = request.job
@@ -140,7 +154,7 @@ private class SendState(val session: SongShareSession) {
             } catch (e: Throwable) {
                 // kept in release builds, where timber logs nothing
                 Log.e("SongShare", "Share export failed", e)
-                note = if (e.isConnectionProblem()) R.string.song_share_failed else R.string.song_share_failed_retry
+                note = if (e.isShareConnectionProblem()) R.string.song_share_failed else R.string.song_share_failed_retry
             } finally {
                 job = null
                 if (!handedOff) session.previewWanted = wasPlaying
@@ -154,12 +168,6 @@ private class SendState(val session: SongShareSession) {
     }
 }
 
-// only a failure to load something is worth blaming on the connection; a picture is made entirely on the phone
-private fun Throwable.isConnectionProblem(): Boolean = generateSequence(this) { it.cause }.any { cause ->
-    cause is IOException && cause !is FileNotFoundException ||
-        cause is ExportException && cause.errorCode in ExportException.ERROR_CODE_IO_UNSPECIFIED..ExportException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
-}
-
 @Composable
 private fun SendContent(send: SendState, live: Boolean) {
     val session = send.session
@@ -168,8 +176,8 @@ private fun SendContent(send: SendState, live: Boolean) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val playerConnection = LocalPlayerConnection.current
-    // made once: each one builds its own http client
-    val songSource = remember(playerConnection) { playerConnection?.service?.shareDataSourceFactory() }
+    // made once per service connection: each factory resolves local, authorized, and module streams
+    val songSource = remember(playerConnection?.service) { playerConnection?.service?.shareMediaSourceFactory() }
     val video = session.isVideo
     SideEffect {
         send.scope = scope
@@ -429,4 +437,26 @@ private fun Divider() {
             .height(1.dp)
             .background(Color.White.copy(alpha = 0.1f)),
     )
+}
+
+/**
+ * Classifies whether a share export failure was caused by network/HTTP connectivity rather than
+ * local file, codec/container parsing, GL, or provider-resolution failures.
+ */
+internal fun Throwable.isShareConnectionProblem(): Boolean {
+    val causes = generateSequence(this) { it.cause }.toList()
+    if (causes.any { it is NoProviderException || it is FileNotFoundException || it is ParserException }) {
+        return false
+    }
+    return causes.any { cause ->
+        cause is UnknownHostException ||
+            cause is ConnectException ||
+            cause is SocketTimeoutException ||
+            cause is SocketException ||
+            cause is SSLException ||
+            cause is InterruptedIOException ||
+            cause is HttpDataSource.HttpDataSourceException ||
+            (cause is PlaybackException && cause.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) ||
+            (cause is ExportException && cause.errorCode in ExportException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..ExportException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+    }
 }

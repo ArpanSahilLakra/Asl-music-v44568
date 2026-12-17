@@ -96,58 +96,12 @@ fun CanvasArtworkPlayer(
     LaunchedEffect(isVideoReady) { currentOnReadyChange?.invoke(isVideoReady) }
     DisposableEffect(Unit) { onDispose { currentOnReadyChange?.invoke(false) } }
 
-    val okHttpClient =
-        remember {
-            OkHttpClient
-                .Builder()
-                .followAppProxy()
-                .addInterceptor { chain ->
-                    val request = chain.request()
-                    val host = request.url.host
-                    val isYouTubeMediaHost =
-                        host.endsWith("googlevideo.com") ||
-                            host.endsWith("googleusercontent.com") ||
-                            host.endsWith("youtube.com") ||
-                            host.endsWith("youtube-nocookie.com") ||
-                            host.endsWith("ytimg.com")
-
-                    if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
-
-                    val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
-                    val isWeb =
-                        clientParam.startsWith("WEB", ignoreCase = true) ||
-                            clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
-                            request.url.toString().contains("c=WEB", ignoreCase = true)
-
-                    val userAgent =
-                        when {
-                            clientParam.startsWith("WEB", ignoreCase = true) ||
-                                clientParam.startsWith("WEB_REMIX", ignoreCase = true) -> YouTubeClient.USER_AGENT_WEB
-
-                            clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
-
-                            clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
-
-                            clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
-
-                            else -> YouTubeClient.USER_AGENT_WEB
-                        }
-
-                    val builder = request.newBuilder().header("User-Agent", userAgent)
-                    if (isWeb) {
-                        builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-                        builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
-                    }
-
-                    chain.proceed(builder.build())
-                }
-                .build()
-        }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val mediaSourceFactory =
-        remember(okHttpClient) {
+        remember {
             val upstreamFactory = DefaultDataSource.Factory(
                 context,
-                OkHttpDataSource.Factory(okHttpClient),
+                OkHttpDataSource.Factory(sharedCanvasOkHttpClient),
             )
             val cacheDataSourceFactory = CacheDataSource.Factory()
                 .setCache(CanvasVideoCache.get(context.applicationContext))
@@ -172,9 +126,9 @@ fun CanvasArtworkPlayer(
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
     }
-    // the texture outlives a session, so a new url's player draws into the same view
+    // the texture and session share a single Surface lifetime so switching URLs never collides on BufferQueue
     val texture = remember { CanvasTexture() }
-    val session = remember(initial) {
+    val session = remember {
         CanvasVideoSession(context, mediaSourceFactory, shouldPlay).also { texture.session = it }
     }
 
@@ -186,19 +140,23 @@ fun CanvasArtworkPlayer(
         val listener =
             object : Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    val next =
-                        when (currentUrl) {
-                            primary -> fallback
-                            else -> null
+                    mainHandler.post {
+                        val next =
+                            when (currentUrl) {
+                                primary -> fallback
+                                else -> null
+                            }
+                        if (!next.isNullOrBlank()) {
+                            currentUrl = next
+                            isVideoReady = false
                         }
-                    if (!next.isNullOrBlank()) {
-                        currentUrl = next
-                        isVideoReady = false
                     }
                 }
 
                 override fun onRenderedFirstFrame() {
-                    isVideoReady = true
+                    mainHandler.post {
+                        isVideoReady = true
+                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -246,17 +204,21 @@ fun CanvasArtworkPlayer(
         if (!isVideoReady || !sampling) return@LaunchedEffect
         val sample = android.graphics.Bitmap.createBitmap(CanvasSamplePx, CanvasSamplePx, android.graphics.Bitmap.Config.ARGB_8888)
         val pixels = IntArray(CanvasSamplePx * CanvasSamplePx)
-        // a paused canvas never changes, so it's read once and left alone
-        do {
-            val view = aspectRatioFrameLayout.getChildAt(0) as? TextureView
-            if (view != null && view.isAvailable && runCatching { view.getBitmap(sample) }.isSuccess) {
-                sample.getPixels(pixels, 0, CanvasSamplePx, 0, 0, CanvasSamplePx, CanvasSamplePx)
-                currentOnFrameColors?.invoke(
-                    com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, CanvasSamplePx, CanvasSamplePx)
-                )
-            }
-            kotlinx.coroutines.delay(CanvasSampleMs)
-        } while (shouldPlay)
+        try {
+            // a paused canvas never changes, so it's read once and left alone
+            do {
+                val view = aspectRatioFrameLayout.getChildAt(0) as? TextureView
+                if (view != null && view.isAvailable && runCatching { view.getBitmap(sample) }.isSuccess) {
+                    sample.getPixels(pixels, 0, CanvasSamplePx, 0, 0, CanvasSamplePx, CanvasSamplePx)
+                    currentOnFrameColors?.invoke(
+                        com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, CanvasSamplePx, CanvasSamplePx)
+                    )
+                }
+                kotlinx.coroutines.delay(CanvasSampleMs)
+            } while (shouldPlay)
+        } finally {
+            sample.recycle()
+        }
     }
 
     AndroidView(
@@ -285,6 +247,53 @@ fun CanvasArtworkPlayer(
     )
 }
 
+private val sharedCanvasOkHttpClient: OkHttpClient by lazy {
+    OkHttpClient
+        .Builder()
+        .followAppProxy()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host
+            val isYouTubeMediaHost =
+                host.endsWith("googlevideo.com") ||
+                    host.endsWith("googleusercontent.com") ||
+                    host.endsWith("youtube.com") ||
+                    host.endsWith("youtube-nocookie.com") ||
+                    host.endsWith("ytimg.com")
+
+            if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
+
+            val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
+            val isWeb =
+                clientParam.startsWith("WEB", ignoreCase = true) ||
+                    clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
+                    request.url.toString().contains("c=WEB", ignoreCase = true)
+
+            val userAgent =
+                when {
+                    clientParam.startsWith("WEB", ignoreCase = true) ||
+                        clientParam.startsWith("WEB_REMIX", ignoreCase = true) -> YouTubeClient.USER_AGENT_WEB
+
+                    clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
+
+                    clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
+
+                    clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
+
+                    else -> YouTubeClient.USER_AGENT_WEB
+                }
+
+            val builder = request.newBuilder().header("User-Agent", userAgent)
+            if (isWeb) {
+                builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+                builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            }
+
+            chain.proceed(builder.build())
+        }
+        .build()
+}
+
 // whether a canvas link is an hls playlist or a plain mp4, so the song share's export reads it the same way the player does
 internal fun canvasMimeType(url: String, isFallback: Boolean = false): String {
     val lower = url.lowercase(Locale.ROOT)
@@ -310,9 +319,12 @@ internal class CanvasVideoSession(
     private val handler = CanvasVideoThread.handler
     private var player: ExoPlayer? = null
     private var surface: Surface? = null
+    @Volatile
+    private var released = false
 
     init {
         handler.post {
+            if (released) return@post
             player = ExoPlayer.Builder(context)
                 .setLooper(handler.looper)
                 .setMediaSourceFactory(mediaSourceFactory)
@@ -342,14 +354,19 @@ internal class CanvasVideoSession(
     }
 
     fun setPlaying(playing: Boolean) = handler.post {
+        if (released) return@post
         player?.let { if (it.playWhenReady != playing) it.playWhenReady = playing }
     }
 
-    fun addListener(listener: Player.Listener) = handler.post { player?.addListener(listener) }
+    fun addListener(listener: Player.Listener) = handler.post {
+        if (released) return@post
+        player?.addListener(listener)
+    }
 
     fun removeListener(listener: Player.Listener) = handler.post { player?.removeListener(listener) }
 
     fun load(mediaItem: MediaItem, playing: Boolean) = handler.post {
+        if (released) return@post
         runCatching {
             player?.apply {
                 stop()
@@ -363,9 +380,13 @@ internal class CanvasVideoSession(
     }
 
     // back to the start of what's loaded, so a share's video starts over with its song
-    fun restart() = handler.post { player?.seekTo(0L) }
+    fun restart() = handler.post {
+        if (released) return@post
+        player?.seekTo(0L)
+    }
 
     fun attach(texture: SurfaceTexture) = handler.post {
+        if (released) return@post
         surface?.release()
         surface = Surface(texture).also { player?.setVideoSurface(it) }
     }
@@ -378,11 +399,15 @@ internal class CanvasVideoSession(
         mainHandler.post { texture.release() }
     }
 
-    fun release() = handler.post {
-        player?.release()
-        player = null
-        surface?.release()
-        surface = null
+    fun release() {
+        released = true
+        handler.post {
+            released = true
+            player?.release()
+            player = null
+            surface?.release()
+            surface = null
+        }
     }
 
     private companion object {

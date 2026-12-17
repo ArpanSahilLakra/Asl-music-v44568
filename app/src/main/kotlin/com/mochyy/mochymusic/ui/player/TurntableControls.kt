@@ -133,7 +133,7 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
     val track by connection.uiState.trackInfo.collectAsState()
     val transport by connection.uiState.transportState.collectAsState()
 
-    val holdSpeed = remember(connection) { HoldSpeed(connection.player) }
+    val holdSpeed = remember(connection) { HoldSpeed { connection.player } }
     DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
 
     val pills: @Composable () -> Unit = {

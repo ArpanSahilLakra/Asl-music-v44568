@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -75,7 +76,7 @@ internal class ShareMediaSources(
     override fun getSupportedTypes(): IntArray = (song.supportedTypes.toSet() + web.supportedTypes.toSet()).toIntArray()
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
-        if (mediaItem.mediaId == songId) song.createMediaSource(mediaItem) else web.createMediaSource(mediaItem)
+        if (songId.isNotEmpty() && mediaItem.mediaId == songId) song.createMediaSource(mediaItem) else web.createMediaSource(mediaItem)
 }
 
 // hands the gl thread each frame of the card, drawn on the main thread for exactly that moment
@@ -97,15 +98,22 @@ internal class ExportFrames(
         val done = CountDownLatch(1)
         var result: FrameImage? = null
         main.post {
-            frames.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                result = runCatching { draw(presentationTimeUs) }
-                    .onFailure {
-                        if (failed == 0) Log.e("SongShare", "Couldn't draw the share's frame at $presentationTimeUs us", it)
-                        failed++
-                    }
-                    // the frame before stands in, so the card stays in the video instead of blinking out
-                    .getOrElse { frames.lastFrame }
+            if (!frames.scope.isActive) {
                 done.countDown()
+                return@post
+            }
+            frames.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    result = runCatching { draw(presentationTimeUs) }
+                        .onFailure {
+                            if (failed == 0) Log.e("SongShare", "Couldn't draw the share's frame at $presentationTimeUs us", it)
+                            failed++
+                        }
+                        // the frame before stands in, so the card stays in the video instead of blinking out
+                        .getOrElse { frames.lastFrame }
+                } finally {
+                    done.countDown()
+                }
             }
         }
         while (!done.await(100, TimeUnit.MILLISECONDS)) {
