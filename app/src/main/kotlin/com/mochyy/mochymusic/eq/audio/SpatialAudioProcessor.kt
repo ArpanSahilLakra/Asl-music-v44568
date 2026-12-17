@@ -53,6 +53,7 @@ class SpatialAudioProcessor(private val service: AudioFxService) : AudioProcesso
     private var crossfeed: Crossfeed? = null
     private var head: HeadRenderer? = null
     private var headAngle = Float.NaN
+    private val renderFrame = FloatArray(8)
 
     override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val params = service.spatial
@@ -101,7 +102,7 @@ class SpatialAudioProcessor(private val service: AudioFxService) : AudioProcesso
         if (surround) {
             val renderer = head ?: HeadRenderer(sampleRate, surroundAzimuths(inChannels)).also { head = it }
             val out = replaceOutputBuffer(frames * 4)
-            val frame = FloatArray(inChannels)
+            val frame = renderFrame
             for (f in 0 until frames) {
                 for (c in 0 until inChannels) frame[c] = inputBuffer.getShort() * scale
                 renderer.render(frame)
@@ -144,7 +145,7 @@ class SpatialAudioProcessor(private val service: AudioFxService) : AudioProcesso
                 val angle = params.speakerAngle.coerceIn(5f, 90f)
                 val renderer = head?.takeIf { headAngle == angle }
                     ?: HeadRenderer(sampleRate, floatArrayOf(-angle, angle)).also { head = it; headAngle = angle }
-                val frame = FloatArray(2)
+                val frame = renderFrame
                 for (f in 0 until frames) {
                     var l = inputBuffer.getShort() * scale
                     var r = inputBuffer.getShort() * scale

@@ -183,6 +183,14 @@ class AudioLabStore @Inject constructor(
         eq.enabled || reverb.enabled || loudness.enabled || spatial.enabled || spatial.mono
     }.distinctUntilChanged()
 
+    fun isShapingSoundNow(): Boolean {
+        val eqVal = _eq.value
+        val reverbVal = _reverb.value
+        val loudnessVal = _loudness.value
+        val spatialVal = _spatial.value
+        return eqVal.enabled || reverbVal.enabled || loudnessVal.enabled || spatialVal.enabled || spatialVal.mono
+    }
+
     init {
         migrateLegacyEqualizer()
         pushEq()

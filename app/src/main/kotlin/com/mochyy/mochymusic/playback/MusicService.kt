@@ -1507,11 +1507,9 @@ class MusicService :
             }
         }
 
-        runBlocking {
-            val skipSilence = dataStore.get(SkipSilenceKey, false)
-            val instantSkip = dataStore.get(SkipSilenceInstantKey, false)
-            silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-        }
+        val skipSilenceInitial = dataStore.get(SkipSilenceKey, false)
+        val instantSkipInitial = dataStore.get(SkipSilenceInstantKey, false)
+        silenceProcessor.instantModeEnabled = skipSilenceInitial && instantSkipInitial
 
         val player = ExoPlayer.Builder(this)
             .setLoadControl(createLoadControl())
@@ -1563,16 +1561,13 @@ class MusicService :
         player.setPreferredAudioDevice(audioOutputs.preferredDevice())
 
         player.apply {
-                runBlocking {
-                    val offload = dataStore.get(AudioOffload, false)
-                    val crossfade = dataStore.get(CrossfadeEnabledKey, true)
-                    val shapesSound = audioLab.shapesSound.first()
-                    setOffloadEnabled(if (crossfade || shapesSound) false else offload)
-                    skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
-                }
-                addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
-
-            }
+            val offload = dataStore.get(AudioOffload, false)
+            val crossfade = dataStore.get(CrossfadeEnabledKey, true)
+            val shapesSound = audioLab.isShapingSoundNow()
+            setOffloadEnabled(if (crossfade || shapesSound) false else offload)
+            skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
+            addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
+        }
         if (publish) _playerFlow.value = player
         return player
     }
@@ -2362,8 +2357,8 @@ class MusicService :
         }
 
         originalQueueSize = 0
-        if (queue.preloadItem != null) {
-            player.setMediaItem(queue.preloadItem!!.toMediaItem())
+        queue.preloadItem?.let { preload ->
+            player.setMediaItem(preload.toMediaItem())
             player.prepare()
             player.playWhenReady = playWhenReady
         }
@@ -6362,8 +6357,9 @@ class MusicService :
                 old.copy(codec = old.codec ?: codec, sampleRate = sampleRate ?: old.sampleRate)
             } else StreamFacts(codec = codec, sampleRate = sampleRate)
             // HE-AAC's container can give its core's rate; the decoder plays it at twice that
-            val facts = if (merged.codec == "HE-AAC" && (merged.sampleRate ?: 0) in 1..24_000) {
-                merged.copy(sampleRate = merged.sampleRate!! * 2)
+            val rate = merged.sampleRate
+            val facts = if (merged.codec == "HE-AAC" && rate != null && rate in 1..24_000) {
+                merged.copy(sampleRate = rate * 2)
             } else merged
             if (facts == old) all else all + (mediaId to facts)
         }

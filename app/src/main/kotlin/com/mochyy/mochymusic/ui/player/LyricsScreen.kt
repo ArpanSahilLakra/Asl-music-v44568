@@ -41,7 +41,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -235,10 +235,10 @@ fun LyricsScreen(
     val viewModel: LyricsScreenViewModel = hiltViewModel()
     val density = LocalDensity.current
 
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    val lyricsEntity by playerConnection.currentLyrics.collectAsState(initial = null)
-    val progress by playerConnection.progressState.collectAsState()
-    val lyricsOffsetMs by playerConnection.lyricsOffsetMs.collectAsState()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val lyricsEntity by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
+    val progress by playerConnection.progressState.collectAsStateWithLifecycle()
+    val lyricsOffsetMs by playerConnection.lyricsOffsetMs.collectAsStateWithLifecycle()
 
     // frame-accurate, so the sweep, the gap dots and backing vocals glide at the display's rate instead of stepping with the 66ms poller
     val positionProvider = remember(playerConnection) {
@@ -503,7 +503,7 @@ fun LyricsScreen(
 
     // Drives the per-line loading dots and lifts the readings out of the way. The button that
     // starts a translation lives in the translation sheet, not here.
-    val translationStatus by LyricsTranslationHelper.status.collectAsState()
+    val translationStatus by LyricsTranslationHelper.status.collectAsStateWithLifecycle()
     val isTranslating = translationStatus is LyricsTranslationHelper.TranslationStatus.Translating
 
     val accent = accentColor ?: MaterialTheme.colorScheme.primary
@@ -701,9 +701,9 @@ fun LyricsScreen(
                                 val state = look.state
                                 val blurStage = if (suppressEffects || !lineBlurAllowed) 0 else look.blurStage
 
-                                val romanized by entry.romanizedTextFlow.collectAsState()
-                                val ruby by entry.rubyFlow.collectAsState()
-                                val translated by entry.translatedTextFlow.collectAsState()
+                                val romanized by entry.romanizedTextFlow.collectAsStateWithLifecycle()
+                                val ruby by entry.rubyFlow.collectAsStateWithLifecycle()
+                                val translated by entry.translatedTextFlow.collectAsStateWithLifecycle()
                                 val rowIndex = rowOfLine[index]
                                 val lineAlignment = alignmentFor(entry, useAgentAlignment, mirrored)
                                 // any alignment grows from the card: a centred or right-aligned line measures where its words start

@@ -9,7 +9,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -342,7 +342,7 @@ fun rememberLivingAlbumArtState(
     val (particlesEnabled) = rememberPreference(LivingArtParticlesEnabledKey, defaultValue = true)
     val (parallaxEnabled) = rememberPreference(LivingArt3dParallaxKey, defaultValue = true)
 
-    val renderingProfile by Realme15DeviceCapabilityManager.renderingProfile.collectAsState()
+    val renderingProfile by Realme15DeviceCapabilityManager.renderingProfile.collectAsStateWithLifecycle()
 
     val state = remember { LivingAlbumArtState() }
     var palette by remember(thumbnailUrl) {
@@ -466,7 +466,7 @@ fun LivingAlbumArtOverlay(
 
     val (particlesEnabled) = rememberPreference(LivingArtParticlesEnabledKey, defaultValue = true)
     val (beatLightingEnabled) = rememberPreference(LivingArtBeatLightingKey, defaultValue = true)
-    val renderingProfile by Realme15DeviceCapabilityManager.renderingProfile.collectAsState()
+    val renderingProfile by Realme15DeviceCapabilityManager.renderingProfile.collectAsStateWithLifecycle()
 
     val maxParticles = if (particlesEnabled) renderingProfile.maxParticleCount else 0
     val allowLighting = beatLightingEnabled && renderingProfile.enableBeatLighting

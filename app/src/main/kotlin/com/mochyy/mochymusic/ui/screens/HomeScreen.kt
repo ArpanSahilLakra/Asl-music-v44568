@@ -843,7 +843,7 @@ fun HomeScreen(
         as? androidx.navigation.NavBackStackEntry
     val scrollToTop = remember(backStackEntry) {
         backStackEntry?.savedStateHandle?.getStateFlow("scrollToTop", false)
-    }?.collectAsState()
+    }?.collectAsStateWithLifecycle()
 
     LaunchedEffect(scrollToTop?.value) {
         if (scrollToTop?.value == true) {
@@ -1349,7 +1349,7 @@ fun HomeScreen(
 
             val homeGlassState = remember { GlassState() }
             val homeRemoteRepo = com.mochyy.mochymusic.remote.LocalRemoteConfigRepository.current
-            val homeRemoteSnapshot = homeRemoteRepo?.snapshot?.collectAsState()?.value
+            val homeRemoteSnapshot = homeRemoteRepo?.snapshot?.collectAsStateWithLifecycle()?.value
             val homeNativeEveryN = com.mochyy.mochymusic.remote.RemoteAdPolicy.effectiveNativeEveryNItems(
                 homeRemoteSnapshot?.adConfig ?: com.mochyy.mochymusic.remote.RemoteAdConfig(),
                 defaultItems = 3,

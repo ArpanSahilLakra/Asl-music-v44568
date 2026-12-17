@@ -360,8 +360,12 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
             echoCursor = 0
             echoToneL = 0f; echoToneR = 0f; echoLowL = 0f; echoLowR = 0f
             reverb.clear()
-            for (f in arrayOf(highPassL, highPassR, lowPassL, lowPassR, bandLowL, bandLowR, bandHighL, bandHighR, noiseFilter)) f.clear()
-            for (f in arrayOf(bassCutL1, bassCutL2, bassCutR1, bassCutR2)) f.clear()
+            highPassL.clear(); highPassR.clear()
+            lowPassL.clear(); lowPassR.clear()
+            bandLowL.clear(); bandLowR.clear()
+            bandHighL.clear(); bandHighR.clear()
+            noiseFilter.clear()
+            bassCutL1.clear(); bassCutL2.clear(); bassCutR1.clear(); bassCutR2.clear()
             bassCutOn = false
             bassCutMix = 0f
             flangerL.fill(0f); flangerR.fill(0f)
@@ -614,7 +618,7 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
                 var mixR = r * gain * gate
 
                 // beat-synced echo: dark or bright repeats, optionally bouncing side to side
-                if (echoSend > 0.0005f || echoL.isNotEmpty() && abs(echoToneL) > 1e-6f) {
+                if (echoL.isNotEmpty() && (echoSend > 0.0005f || abs(echoToneL) > 1e-6f)) {
                     val read = (echoCursor - echoFrames + echoL.size) % echoL.size
                     val el = echoL[read]; val er = echoR[read]
                     echoToneL += toneCoefficient * (el - echoToneL); echoToneR += toneCoefficient * (er - echoToneR)
@@ -673,7 +677,7 @@ class CrossmixTransitionAudioProcessor : AudioProcessor {
             // faded all the way out: off, and fresh for the next time it's wanted
             if (bassCutOn && !bassCutWanted && bassCutMix <= 0f) {
                 bassCutOn = false
-                for (f in arrayOf(bassCutL1, bassCutL2, bassCutR1, bassCutR2)) f.clear()
+                bassCutL1.clear(); bassCutL2.clear(); bassCutR1.clear(); bassCutR2.clear()
             }
         }
 

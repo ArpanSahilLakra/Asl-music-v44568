@@ -883,9 +883,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pauseListenHistory by rememberPreference(PauseListenHistoryKey, defaultValue = false)
-                val eventCount by remember(database) { database.eventCount() }.collectAsStateWithLifecycle(initialValue = 0)
-                val showHistoryButton = remember(pauseListenHistory, eventCount) {
-                    !(pauseListenHistory && eventCount == 0)
+                val hasEvents by remember(database) {
+                    database.eventCount().map { it > 0 }.distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = false)
+                val showHistoryButton = remember(pauseListenHistory, hasEvents) {
+                    !(pauseListenHistory && !hasEvents)
                 }
 
                 val baseBg = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer

@@ -271,7 +271,8 @@ class PlayerConnection(
                         )
                     }
                 } catch (_: Exception) {}
-                kotlinx.coroutines.delay(66L)
+                val isPlaying = try { attachedPlayer?.isPlaying == true } catch (_: Exception) { false }
+                kotlinx.coroutines.delay(if (isPlaying) 66L else 250L)
             }
         }.distinctUntilChanged().stateIn(
             scope,

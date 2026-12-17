@@ -213,10 +213,10 @@ internal suspend fun exportVideo(
 
         val sequences = buildList {
             add(EditedMediaItemSequence.Builder(carrier).build())
-            if (background != null) {
+            if (background != null && video != null) {
                 val moving = EditedMediaItem.Builder(background.item)
                     .setRemoveAudio(true)
-                    .setEffects(Effects(emptyList(), backgroundEffects(session, video!!.dim, width, height)))
+                    .setEffects(Effects(emptyList(), backgroundEffects(session, video.dim, width, height)))
                     .build()
                 add(EditedMediaItemSequence.Builder(moving).setIsLooping(true).build())
             }

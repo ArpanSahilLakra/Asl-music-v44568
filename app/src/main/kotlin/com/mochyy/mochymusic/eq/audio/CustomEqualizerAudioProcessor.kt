@@ -187,8 +187,9 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
     }
 
     override fun queueEndOfStream() {
+        // Media3 may call this repeatedly; only the first call should arm the tail
+        if (inputEnded) return
         inputEnded = true
-        // written on the next (empty) queueInput, once the chain has read what's already out
         tailPending = channels > 0
     }
 
