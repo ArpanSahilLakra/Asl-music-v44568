@@ -1,8 +1,8 @@
 {
-  "versionCode": 101,
-  "versionName": "1.6.3",
+  "versionCode": 102,
+  "versionName": "1.6.4",
   "minSdk": 26,
-  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.6.3-b101/app-release.apk",
-  "releaseNotes": "ASL Beats 1.6.3 (build 101): New signed release.",
+  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.6.4-b102/app-release.apk",
+  "releaseNotes": "ASL Beats 1.6.4 (build 102): New signed release.",
   "forceUpdate": false
 }
