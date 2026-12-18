@@ -162,7 +162,7 @@ internal class WebModule(
         // the atmos mix only when this phone can decode it, otherwise the stereo one plays instead of silence
         val atmos = picks[ChoiceMix] == OptionAtmos && DeviceDecoders.canPlay(AtmosCodec)
         val asked = "$tier|$atmos"
-        val key = "${track.title}|${track.artists.joinToString(",")}|$asked"
+        val key = "${track.title}|${track.artists.joinToString(",")}|${track.durationMs ?: ""}|${track.album.orEmpty()}|${track.isrc.orEmpty()}|${track.sourceId.orEmpty()}|$asked"
         val missedAt = misses[key]
         if (missedAt != null && System.currentTimeMillis() - missedAt < MissMemoryMs) {
             report(DiagnosticStep("Find the song", false, "Not on ${info.name}"))

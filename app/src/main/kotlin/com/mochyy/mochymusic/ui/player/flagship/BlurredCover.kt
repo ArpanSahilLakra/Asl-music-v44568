@@ -33,21 +33,23 @@ private val LiveBlur = 28.dp
 fun BlurredCoverPicture(url: String?, modifier: Modifier = Modifier) {
     if (url == null) return
     val context = LocalContext.current
-    val request = remember(context, url) {
-        ImageRequest.Builder(context)
-            .data(url.resize(ReflectionPx, ReflectionPx))
-            .allowHardware(false)
-            .transformations(BackdropBlurTransformation(radiusPx = ReflectionBlurPx))
-            .crossfade(false)
-            .size(CoilSize(ReflectionPx, ReflectionPx))
-            .build()
+    androidx.compose.runtime.key(url) {
+        val request = remember(context, url) {
+            ImageRequest.Builder(context)
+                .data(url.resize(ReflectionPx, ReflectionPx))
+                .allowHardware(false)
+                .transformations(BackdropBlurTransformation(radiusPx = ReflectionBlurPx))
+                .crossfade(false)
+                .size(CoilSize(ReflectionPx, ReflectionPx))
+                .build()
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
     }
-    AsyncImage(
-        model = request,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
 }
 
 // a playing video or animated cover, blurred live at a quarter of the size, for the sharp one to fade into

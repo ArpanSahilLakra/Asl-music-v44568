@@ -99,7 +99,11 @@ internal suspend fun loadLyricsOffset(session: SongShareSession, database: Music
 // the album's looping cover from the same places the player finds it
 internal suspend fun loadAnimatedCover(session: SongShareSession) {
     val song = session.song
-    CanvasArtworkPlaybackCache.get(song.id)?.preferredAnimationUrl?.takeIf { it.isNotBlank() }?.let {
+    CanvasArtworkPlaybackCache.get(
+        mediaId = song.id,
+        expectedTitle = song.title,
+        expectedArtist = session.share.artist,
+    )?.preferredAnimationUrl?.takeIf { it.isNotBlank() }?.let {
         session.animatedCover = Fetched.Found(it)
         return
     }
@@ -118,7 +122,14 @@ internal suspend fun loadAnimatedCover(session: SongShareSession) {
                     ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
         }.getOrNull()
     }
-    if (found != null) CanvasArtworkPlaybackCache.put(song.id, found)
+    if (found != null) {
+        CanvasArtworkPlaybackCache.put(
+            mediaId = song.id,
+            artwork = found,
+            expectedTitle = song.title,
+            expectedArtist = session.share.artist,
+        )
+    }
     session.animatedCover = found?.preferredAnimationUrl?.let { Fetched.Found(it) } ?: Fetched.Missing
 }
 

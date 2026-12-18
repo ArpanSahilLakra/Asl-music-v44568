@@ -175,7 +175,7 @@ class AppleMusicModule : SourceModule {
 
         val region = picks[ChoiceRegion]?.takeIf { it != RegionAuto } ?: storefront ?: "us"
         val quality = picks[ChoiceQuality] ?: OptionAac256
-        val key = "$region|${track.title}|${track.artists.joinToString(",")}"
+        val key = "$region|${track.title}|${track.artists.joinToString(",")}|${track.durationMs ?: ""}|${track.album.orEmpty()}|${track.isrc.orEmpty()}|${track.sourceId.orEmpty()}"
         val missedAt = misses[key]
         if (missedAt != null && System.currentTimeMillis() - missedAt < MissMemoryMs) {
             report(DiagnosticStep("Find the song", false, "Not on Apple Music"))

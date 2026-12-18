@@ -24,58 +24,94 @@ object TrackMatcher {
     private val versionWords = listOf(
         "remix", "live", "acoustic", "instrumental", "karaoke", "sped up", "slowed", "nightcore",
         "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
+        "reprise", "lofi", "lo-fi", "8d", "reverb", "mashup", "tribute", "acapella",
+        "a cappella", "extended", "dub", "parody", "inst",
     )
     private val versionPatterns = versionWords.map { Regex("""\b${Regex.escape(it)}\b""") }
+    private val artistStopWords = setOf("the", "and", "feat", "ft", "featuring", "with", "x", "of")
+
+    private fun exactSourceIdMatches(sourceId: String?, candidateId: String): Boolean {
+        val raw = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val stripped = raw.substringAfter(':', raw)
+        return candidateId == raw || candidateId == stripped
+    }
 
     class Scored(val track: CatalogTrack, val score: Float)
 
     fun best(query: TrackQuery, candidates: List<CatalogTrack>): Scored? = ranked(query, candidates).firstOrNull()
 
     /**
-     * Every acceptable match, best first. The same recording often sits in the catalog several
-     * times (the single, the album, a deluxe, a compilation), and they differ in which streams they
-     * carry, so the caller tries the near-equal ones in turn.
+     * Every acceptable match, best first. Exact source ID or ISRC matches take top priority;
+     * otherwise title, artist, version qualifiers, and duration must all align strongly.
      */
     fun ranked(query: TrackQuery, candidates: List<CatalogTrack>): List<Scored> {
-        val isrc = query.isrc
+        val isrc = query.isrc?.takeIf { it.isNotBlank() }
+        val sourceId = query.sourceId?.takeIf { it.isNotBlank() }
         val scored = candidates.map { song ->
-            Scored(song, if (isrc != null && song.isrc.equals(isrc, ignoreCase = true)) 1f else score(query, song))
+            val matchScore = when {
+                exactSourceIdMatches(sourceId, song.id) -> 1f
+                isrc != null && song.isrc.equals(isrc, ignoreCase = true) -> 1f
+                else -> score(query, song)
+            }
+            Scored(song, matchScore)
         }
-        return scored.filter { it.score >= 0.7f }.sortedByDescending { it.score }
+        return scored
+            .filter { it.score >= 0.75f }
+            .sortedWith(
+                compareByDescending<Scored> { exactSourceIdMatches(sourceId, it.track.id) }
+                    .thenByDescending { isrc != null && it.track.isrc.equals(isrc, ignoreCase = true) }
+                    .thenByDescending { it.score }
+            )
     }
 
     fun score(query: TrackQuery, song: CatalogTrack): Float {
+        if (exactSourceIdMatches(query.sourceId, song.id)) return 1f
+
+        val qRaw = query.title.lowercase()
+        val sRaw = song.title.lowercase()
+        if (versionPatterns.any { it.containsMatchIn(qRaw) != it.containsMatchIn(sRaw) }) {
+            return 0f
+        }
+
         val qTitle = core(query.title)
         val sTitle = core(song.title)
+        if (qTitle.isEmpty() || sTitle.isEmpty()) return 0f
         val title = similarity(qTitle, sTitle)
-        if (title < 0.55f) return 0f
+        if (title < 0.72f) return 0f
 
-        val songArtists = words(song.artist)
-        val artist = query.artists.maxOfOrNull { a ->
-            val w = words(a)
-            if (w.isEmpty()) 0f else w.count { it in songArtists }.toFloat() / w.size
-        } ?: 0f
+        val songArtists = words(song.artist).filterNot { it in artistStopWords }.toSet()
+        val cleanQueryArtists = query.artists
+            .map { a -> words(a).filterNot { it in artistStopWords } }
+            .filter { it.isNotEmpty() }
+
+        val artist = if (cleanQueryArtists.isEmpty()) {
+            0.5f
+        } else {
+            if (songArtists.isEmpty()) return 0f
+            val primaryWords = cleanQueryArtists.first()
+            val primaryOverlap = primaryWords.count { it in songArtists }.toFloat() / primaryWords.size
+            val bestOverlap = cleanQueryArtists.maxOf { w ->
+                w.count { it in songArtists }.toFloat() / w.size
+            }
+            if (primaryOverlap < 0.5f && bestOverlap < 0.67f) return 0f
+            maxOf(primaryOverlap, bestOverlap)
+        }
         if (artist < 0.5f) return 0f
 
         val wantMs = query.durationMs
         val haveMs = song.durationMs
-        val duration = if (wantMs != null && haveMs != null) {
+        val duration = if (wantMs != null && wantMs > 0L && haveMs != null && haveMs > 0L) {
             val diff = abs(wantMs - haveMs) / 1000f
+            if (diff > 12f) return 0f
             when {
                 diff <= 2f -> 1f
-                diff >= 15f -> 0f
-                else -> 1f - (diff - 2f) / 13f
+                else -> 1f - (diff - 2f) / 10f
             }
-        } else 0.6f
+        } else {
+            0.5f
+        }
 
-        // a remix for an original (or the other way round) is a different recording; whole words
-        // only, so "Alive" isn't "live" and a remix isn't also a "mix"
-        val qRaw = query.title.lowercase()
-        val sRaw = song.title.lowercase()
-        val mismatch = versionPatterns.count { it.containsMatchIn(qRaw) != it.containsMatchIn(sRaw) }
-        val penalty = 0.25f * mismatch
-
-        return (0.5f * title + 0.3f * artist + 0.2f * duration - penalty).coerceIn(0f, 1f)
+        return (0.5f * title + 0.35f * artist + 0.15f * duration).coerceIn(0f, 1f)
     }
 
     /** the title without what sources hang on it */

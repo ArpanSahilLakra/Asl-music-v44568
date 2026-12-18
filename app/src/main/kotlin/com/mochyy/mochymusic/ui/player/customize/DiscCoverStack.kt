@@ -123,10 +123,11 @@ fun DiscCoverStack(
         if (style == PlayerCoverStyle.TURNTABLE) TurntableBase(Modifier.fillMaxSize())
 
         for (slot in slots) {
-            key(slot.uid) {
-                // a record keeps the picture it came in with, so it never reloads as it takes the middle
-                val art = remember { arrayOfNulls<String>(1) }
-                if (art[0] == null) art[0] = slot.artworkUrl
+            key(slot.uid, slot.mediaId) {
+                // a record keeps its own loaded URL for the same track without reloading mid-slide,
+                // while still adopting updated artwork if metadata resolved after the initial frame
+                val art = remember(slot.uid, slot.mediaId) { arrayOfNulls<String>(1) }
+                if (!slot.artworkUrl.isNullOrBlank()) art[0] = slot.artworkUrl
                 val shownArt = art[0] ?: slot.artworkUrl
                 // the album card wants the album's cover, which isn't always the song's own picture
                 val albumArtwork = if (style.hasAlbumCard) rememberAlbumArtwork(slot.mediaId, shownArt) else shownArt

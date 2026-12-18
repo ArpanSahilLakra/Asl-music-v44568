@@ -75,8 +75,10 @@ class LocalAudioProvider @Inject constructor(
                         candidateTitle = candTitle,
                         candidateArtists = candArtists,
                         candidateDurationSec = candidate.song.duration.takeIf { it > 0 },
+                        rawTargetTitle = metadata.title,
+                        rawCandidateTitle = candidate.song.title,
                     )
-                    // Require strong artist + title match for local files
+                    // Require strong artist + title + duration + version match for local files
                     if (score >= 75) candidate to score else null
                 }
                 .maxByOrNull { it.second }
@@ -95,7 +97,12 @@ class LocalAudioProvider @Inject constructor(
             }
 
             // 3. Query Android MediaStore if READ_MEDIA_AUDIO / READ_EXTERNAL_STORAGE is already granted
-            resolveFromMediaStore(targetTitle, targetArtists, metadata.duration.takeIf { it > 0 })
+            resolveFromMediaStore(
+                targetTitle = targetTitle,
+                targetArtists = targetArtists,
+                targetDurationSec = metadata.duration.takeIf { it > 0 },
+                rawTargetTitle = metadata.title,
+            )
         }
 
     override suspend fun getAvailableLocalSuggestions(limit: Int): List<LocalAudioSuggestion> =
@@ -121,6 +128,7 @@ class LocalAudioProvider @Inject constructor(
         targetTitle: String,
         targetArtists: List<String>,
         targetDurationSec: Int?,
+        rawTargetTitle: String? = null,
     ): AudioSourceResult.AuthorizedStream? {
         return runCatching {
             val projection = arrayOf(
@@ -165,6 +173,8 @@ class LocalAudioProvider @Inject constructor(
                         candidateTitle = candTitle,
                         candidateArtists = candArtists,
                         candidateDurationSec = durationSec,
+                        rawTargetTitle = rawTargetTitle,
+                        rawCandidateTitle = title,
                     )
                     if (score >= 75 && score > bestScore) {
                         bestScore = score
@@ -207,6 +217,20 @@ class LocalAudioProvider @Inject constructor(
         )
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
+        private val VERSION_QUALIFIERS = listOf(
+            "remix", "live", "acoustic", "instrumental", "karaoke", "sped up", "slowed", "nightcore",
+            "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
+            "reprise", "lofi", "lo-fi", "lo fi", "8d", "reverb", "mashup", "tribute",
+            "acapella", "a cappella", "extended", "dub", "parody", "inst",
+        )
+        private val VERSION_PATTERNS = VERSION_QUALIFIERS.map { Regex("""\b${Regex.escape(it)}\b""") }
+        private val ARTIST_STOP_WORDS = setOf("the", "and", "feat", "ft", "featuring", "with", "x", "of")
+
+        fun hasVersionMismatch(targetTitle: String, candidateTitle: String): Boolean {
+            val q = targetTitle.lowercase().replace('-', ' ')
+            val c = candidateTitle.lowercase().replace('-', ' ')
+            return VERSION_PATTERNS.any { it.containsMatchIn(q) != it.containsMatchIn(c) }
+        }
 
         fun cleanCoreTitle(raw: String): String {
             val beforePipe = raw
@@ -238,52 +262,76 @@ class LocalAudioProvider @Inject constructor(
             candidateTitle: String,
             candidateArtists: List<String>,
             candidateDurationSec: Int?,
+            rawTargetTitle: String? = null,
+            rawCandidateTitle: String? = null,
         ): Int {
             if (targetTitle.isEmpty() || candidateTitle.isEmpty()) return 0
 
-            val targetWords = targetTitle.split(" ").filter { it.length >= 2 }
-            val candWords = candidateTitle.split(" ").filter { it.length >= 2 }.toSet()
-            val wordOverlapRatio = if (targetWords.isNotEmpty()) {
-                targetWords.count { it in candWords }.toFloat() / targetWords.size.toFloat()
+            val versionTarget = rawTargetTitle?.takeIf { it.isNotBlank() } ?: targetTitle
+            val versionCandidate = rawCandidateTitle?.takeIf { it.isNotBlank() } ?: candidateTitle
+            if (hasVersionMismatch(versionTarget, versionCandidate)) return 0
+
+            val targetWords = targetTitle.split(" ").filter { it.isNotEmpty() }.let { words ->
+                words.filter { it.length >= 2 }.ifEmpty { words }
+            }.toSet()
+            val candWords = candidateTitle.split(" ").filter { it.isNotEmpty() }.let { words ->
+                words.filter { it.length >= 2 }.ifEmpty { words }
+            }.toSet()
+            val unionSize = (targetWords union candWords).size
+            val jaccard = if (unionSize > 0) {
+                (targetWords intersect candWords).size.toFloat() / unionSize.toFloat()
             } else {
                 0f
             }
 
             val titleScore = when {
                 candidateTitle == targetTitle -> 60
-                candidateTitle.contains(targetTitle) || targetTitle.contains(candidateTitle) -> 52
-                wordOverlapRatio >= 0.75f -> 45
-                wordOverlapRatio >= 0.5f && targetWords.size >= 2 -> 35
+                jaccard >= 0.85f -> 52
+                jaccard >= 0.72f -> 45
                 else -> 0
             }
             if (titleScore == 0) return 0
 
-            val cleanTargetArtists = targetArtists.filter { it.isNotEmpty() && it != "unknown artist" }
-            val cleanCandArtists = candidateArtists.filter { it.isNotEmpty() && it != "unknown artist" }
-
-            val artistScore = if (cleanTargetArtists.isEmpty()) {
-                20
-            } else {
-                val matched = cleanTargetArtists.any { t ->
-                    cleanCandArtists.any { c ->
-                        c == t || c.contains(t) || t.contains(c) ||
-                            t.split(" ").any { word -> word.length >= 3 && c.contains(word) }
-                    }
-                }
-                if (matched) 25 else 5
+            val cleanTargetArtists = targetArtists.filter {
+                it.isNotEmpty() && it != "unknown artist" && it != "various artists"
+            }
+            val cleanCandArtists = candidateArtists.filter {
+                it.isNotEmpty() && it != "unknown artist" && it != "various artists"
             }
 
-            val durationScore = if (targetDurationSec != null && candidateDurationSec != null && targetDurationSec > 0 && candidateDurationSec > 0) {
+            val artistScore = if (cleanTargetArtists.isEmpty()) {
+                15
+            } else {
+                if (cleanCandArtists.isEmpty()) return 0
+                val matched = cleanTargetArtists.any { t ->
+                    val tTokens = t.split(" ").filter { it.isNotEmpty() && it !in ARTIST_STOP_WORDS }.toSet()
+                    cleanCandArtists.any { c ->
+                        if (c == t) return@any true
+                        val cTokens = c.split(" ").filter { it.isNotEmpty() && it !in ARTIST_STOP_WORDS }.toSet()
+                        if (tTokens.isEmpty() || cTokens.isEmpty()) return@any false
+                        val shared = (tTokens intersect cTokens).size
+                        shared.toFloat() / tTokens.size.toFloat() >= 0.67f &&
+                            shared.toFloat() / cTokens.size.toFloat() >= 0.5f
+                    }
+                }
+                if (matched) 25 else return 0
+            }
+
+            val durationScore = if (
+                targetDurationSec != null &&
+                candidateDurationSec != null &&
+                targetDurationSec > 0 &&
+                candidateDurationSec > 0
+            ) {
                 val diff = abs(targetDurationSec - candidateDurationSec)
                 when {
-                    diff <= 6 -> 15
-                    diff <= 20 -> 10
-                    diff <= 45 -> 5
-                    diff > 90 -> -15
-                    else -> 0
+                    diff > 12 -> return 0
+                    diff <= 4 -> 15
+                    diff <= 8 -> 10
+                    else -> 5
                 }
             } else {
-                10
+                5
             }
 
             return titleScore + artistScore + durationScore

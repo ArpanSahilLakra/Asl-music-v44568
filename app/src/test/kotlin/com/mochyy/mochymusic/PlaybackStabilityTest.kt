@@ -137,10 +137,24 @@ class PlaybackStabilityTest {
             ),
             AudiusTrackDto(
                 id = "track_2",
+                title = "Blinding Lights (Official Audio)",
+                duration = 202,
+                isStreamable = true,
+                user = AudiusUserDto(name = "The Weeknd"),
+            ),
+            AudiusTrackDto(
+                id = "track_remix",
                 title = "Blinding Lights Remix",
                 duration = 205,
                 isStreamable = true,
                 user = AudiusUserDto(name = "The Weeknd"),
+            ),
+            AudiusTrackDto(
+                id = "track_wrong_artist",
+                title = "Blinding Lights",
+                duration = 200,
+                isStreamable = true,
+                user = AudiusUserDto(name = "Cover Collective"),
             ),
             AudiusTrackDto(
                 id = "track_3",

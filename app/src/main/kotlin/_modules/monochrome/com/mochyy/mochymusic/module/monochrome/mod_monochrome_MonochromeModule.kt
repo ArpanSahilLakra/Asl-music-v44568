@@ -114,7 +114,7 @@ class MonochromeModule : SourceModule, ServerListModule {
     }
 
     private fun resolveOn(server: Server, track: TrackQuery, report: (DiagnosticStep) -> Unit): ResolveResult {
-        val key = "${server.url}|${track.title}|${track.artists.joinToString(",")}"
+        val key = "${server.url}|${track.title}|${track.artists.joinToString(",")}|${track.durationMs ?: ""}|${track.album.orEmpty()}|${track.isrc.orEmpty()}|${track.sourceId.orEmpty()}"
         val missedAt = misses[key]
         if (missedAt != null && System.currentTimeMillis() - missedAt < MissMemoryMs) {
             report(DiagnosticStep("Find the song", false, "Not on ${server.name}"))

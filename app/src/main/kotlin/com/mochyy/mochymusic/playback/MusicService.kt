@@ -5944,7 +5944,7 @@ class MusicService :
                     } as? com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream
 
                     if (resolved != null && resolved.sourceType != com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE) {
-                        warmAuthorizedStream(id, resolved.uri, warmBytes)
+                        warmAuthorizedStream(id, resolved.uri, warmBytes, resolved.matchedTrackId)
                     } else if (youTubeFirst) {
                         warmStart(id, warmBytes)
                     }
@@ -5971,18 +5971,32 @@ class MusicService :
         return found
     }
 
+    private fun authorizedCacheKey(mediaId: String, streamUrl: String, matchedTrackId: String? = null): String {
+        val uriTag = streamUrl.hashCode().toUInt().toString(16)
+        val trackTag = matchedTrackId?.takeIf { it.isNotBlank() && it != mediaId }
+        return if (trackTag != null) {
+            "${ModuleCacheKeyPrefix}authorized|$mediaId|$trackTag|$uriTag"
+        } else {
+            "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
+        }
+    }
+
     /**
      * Warms the first [bytesToWarm] bytes of an authorized remote stream into [playerCache] using
      * the exact cache key and headers used by [routeStream], so next-track playback starts immediately.
      */
-    private fun warmAuthorizedStream(mediaId: String, streamUrl: String, bytesToWarm: Long) {
+    private fun warmAuthorizedStream(
+        mediaId: String,
+        streamUrl: String,
+        bytesToWarm: Long,
+        matchedTrackId: String? = null,
+    ) {
         if (!streamUrl.startsWith("http://", ignoreCase = true) &&
             !streamUrl.startsWith("https://", ignoreCase = true)
         ) {
             return
         }
-        val uriTag = streamUrl.hashCode().toUInt().toString(16)
-        val cacheKey = "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
+        val cacheKey = authorizedCacheKey(mediaId, streamUrl, matchedTrackId)
         if (playerCache.isCached(cacheKey, 0, bytesToWarm)) return
 
         val headers = mapOf(
@@ -6462,11 +6476,10 @@ class MusicService :
                             if (isLocal) PlayingFrom.Device else resolved.providerLabel,
                             resolved.providerLabel,
                             resolved.licenseLabel,
-                            mediaId,
+                            resolved.matchedTrackId ?: mediaId,
                         ),
                     )
-                    val uriTag = resolved.uri.hashCode().toUInt().toString(16)
-                    val cacheKey = if (isLocal) null else "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
+                    val cacheKey = if (isLocal) null else authorizedCacheKey(mediaId, resolved.uri, resolved.matchedTrackId)
                     if (cacheKey != null) {
                         moduleStreamHeaders[cacheKey] = mapOf(
                             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -6484,12 +6497,14 @@ class MusicService :
         }
 
         // Also check built-in non-YouTube source modules (Monochrome, JioSaavn, Apple Music)
+        val knownSourceId = _playingFrom.value[mediaId]?.matchedId?.takeIf { it.isNotBlank() && it != mediaId }
         val trackQuery = trackQueryOf(mediaId) ?: metadata?.let {
             com.mochyy.mochymusic.module.TrackQuery(
                 title = it.title,
                 artists = it.artists.map { a -> a.name },
                 album = it.album?.title,
                 durationMs = it.duration.takeIf { d -> d > 0 }?.times(1000L),
+                sourceId = knownSourceId,
             )
         }
         if (trackQuery != null) {
@@ -6619,7 +6634,9 @@ class MusicService :
         resolvedSourceIds[mediaId] = module.info.id
         // the youtube path saves the song, a module has to as well or its plays never reach history
         scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-        val cacheKey = "$ModuleCacheKeyPrefix${module.info.id}|$mediaId"
+        val uriTag = stream.url.hashCode().toUInt().toString(16)
+        val matchedTag = stream.matched.id.takeIf { it.isNotBlank() } ?: "0"
+        val cacheKey = "$ModuleCacheKeyPrefix${module.info.id}|$mediaId|$matchedTag|$uriTag"
         moduleStreamHeaders[cacheKey] = stream.headers
         streamFacts.update { it + (mediaId to StreamFacts(codec = stream.codec, fromModule = true)) }
         notePlayingFrom(mediaId, PlayingFrom(module.info.id, module.info.name, stream.qualityLabel, stream.matched.id))
@@ -6640,21 +6657,32 @@ class MusicService :
 
     /** the song as a module looks for it: its saved row, or the queue's own copy for a song played straight from search that isn't saved yet */
     private suspend fun trackQueryOf(mediaId: String): com.mochyy.mochymusic.module.TrackQuery? {
+        val knownSourceId = _playingFrom.value[mediaId]?.matchedId?.takeIf { it.isNotBlank() && it != mediaId }
         database.song(mediaId).first()?.let {
             return com.mochyy.mochymusic.module.TrackQuery(
                 title = it.song.title,
                 artists = it.artists.map { a -> a.name },
                 album = it.song.albumName ?: it.album?.title,
                 durationMs = it.song.duration.takeIf { d -> d > 0 }?.times(1000L),
+                sourceId = knownSourceId,
             )
         }
         // only the youtube path saves a new song, so without this every module was passed over for it
-        val queued = withContext(Dispatchers.Main) { player.findNextMediaItemById(mediaId)?.metadata } ?: return null
+        val queued = withContext(Dispatchers.Main) {
+            player.currentMetadata?.takeIf { it.id == mediaId }
+                ?: player.findNextMediaItemById(mediaId)?.metadata
+                ?: (0 until player.mediaItemCount)
+                    .asSequence()
+                    .map { player.getMediaItemAt(it) }
+                    .firstOrNull { it.mediaId == mediaId }
+                    ?.metadata
+        } ?: return null
         return com.mochyy.mochymusic.module.TrackQuery(
             title = queued.title,
             artists = queued.artists.map { it.name },
             album = queued.album?.title,
             durationMs = queued.duration.takeIf { it > 0 }?.times(1000L),
+            sourceId = knownSourceId,
         )
     }
 

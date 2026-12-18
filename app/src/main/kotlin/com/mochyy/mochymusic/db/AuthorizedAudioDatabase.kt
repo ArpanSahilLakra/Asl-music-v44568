@@ -140,7 +140,7 @@ interface AuthorizedAudioDao {
         """
         SELECT * FROM authorized_audio_sources
         WHERE normalized_title = :normalizedTitle
-          AND (normalized_artist = :normalizedArtist OR :normalizedArtist = '')
+          AND normalized_artist = :normalizedArtist
         ORDER BY updated_at DESC
         LIMIT 1
         """
@@ -231,6 +231,19 @@ abstract class AuthorizedAudioDatabase : RoomDatabase() {
             SQL_COMPLIANCE_RULES.forEach { sql ->
                 db.execSQL(sql)
             }
+            // Purge legacy fallback-stamped or artist-wildcard cache entries while leaving LOCAL_DEVICE,
+            // user downloads, and playlists untouched.
+            db.execSQL(
+                """
+                DELETE FROM authorized_audio_sources
+                WHERE source_type != 'LOCAL_DEVICE'
+                  AND (
+                    provider_label = 'Public Domain Stream'
+                    OR stream_uri LIKE '%Beethoven_Moonlight_Sonata%'
+                    OR TRIM(normalized_artist) = ''
+                  )
+                """.trimIndent()
+            )
         }
     }
 }
@@ -252,8 +265,19 @@ class AuthorizedAudioRepository @Inject constructor(
         internal const val REMOTE_STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
     }
 
-    private suspend fun AuthorizedAudioCacheEntity.takeIfFresh(): AudioSourceResult.AuthorizedStream? {
+    private suspend fun AuthorizedAudioCacheEntity.takeIfFreshAndValid(
+        expectedSongId: String,
+        normalizedTitle: String,
+        normalizedArtist: String,
+        expectedTitle: String?,
+        expectedArtists: List<String>,
+        expectedDurationSec: Int?,
+    ): AudioSourceResult.AuthorizedStream? {
         val stream = toAuthorizedStream()
+        if (isPollutedOrMismatched(this, expectedSongId, normalizedTitle, normalizedArtist, expectedTitle, expectedArtists, expectedDurationSec)) {
+            runCatching { dao.deleteBySongId(songId) }
+            return null
+        }
         if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) return stream
         val ageMs = System.currentTimeMillis() - updatedAt
         if (ageMs > REMOTE_STREAM_CACHE_TTL_MS) {
@@ -263,16 +287,90 @@ class AuthorizedAudioRepository @Inject constructor(
         return stream
     }
 
+    private fun isPollutedOrMismatched(
+        entity: AuthorizedAudioCacheEntity,
+        expectedSongId: String,
+        normalizedTitle: String,
+        normalizedArtist: String,
+        expectedTitle: String?,
+        expectedArtists: List<String>,
+        expectedDurationSec: Int?,
+    ): Boolean {
+        if (entity.providerLabel.equals("Public Domain Stream", ignoreCase = true) ||
+            entity.streamUri.contains("Beethoven_Moonlight_Sonata", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (entity.sourceType == AuthorizedSourceType.LOCAL_DEVICE.name) {
+            return false
+        }
+        if (entity.licenseLabel.equals("AAC 256kbps Preview", ignoreCase = true) &&
+            (entity.durationSeconds ?: 30) <= 35 &&
+            (expectedDurationSec == null || expectedDurationSec > 45)
+        ) {
+            return true
+        }
+        if (entity.songId == expectedSongId &&
+            normalizedTitle.isNotBlank() &&
+            entity.normalizedTitle.isNotBlank() &&
+            entity.normalizedTitle != normalizedTitle
+        ) {
+            return true
+        }
+        val targetTitle = normalizedTitle.ifBlank {
+            expectedTitle?.let { com.mochyy.mochymusic.playback.audio.LocalAudioProvider.normalizeToken(it) }.orEmpty()
+        }
+        if (targetTitle.isBlank()) return false
+
+        val targetArtists = expectedArtists
+            .map { com.mochyy.mochymusic.playback.audio.LocalAudioProvider.normalizeToken(it) }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOfNotNull(normalizedArtist.takeIf { it.isNotBlank() }) }
+
+        val candTitle = com.mochyy.mochymusic.playback.audio.LocalAudioProvider.normalizeToken(entity.title)
+        val candArtists = entity.artist
+            .split(",")
+            .map { com.mochyy.mochymusic.playback.audio.LocalAudioProvider.normalizeToken(it) }
+            .filter { it.isNotEmpty() }
+
+        val score = com.mochyy.mochymusic.playback.audio.LocalAudioProvider.scoreCandidate(
+            targetTitle = targetTitle,
+            targetArtists = targetArtists,
+            targetDurationSec = expectedDurationSec,
+            candidateTitle = candTitle,
+            candidateArtists = candArtists,
+            candidateDurationSec = entity.durationSeconds,
+            rawTargetTitle = expectedTitle ?: targetTitle,
+            rawCandidateTitle = entity.title,
+        )
+        return score < 75
+    }
+
     suspend fun getCachedStream(
         songId: String,
         normalizedTitle: String,
         normalizedArtist: String,
+        expectedTitle: String? = null,
+        expectedArtists: List<String> = emptyList(),
+        expectedDurationSec: Int? = null,
     ): AudioSourceResult.AuthorizedStream? {
-        dao.getBySongId(songId)?.takeIfFresh()?.let { return it }
-        if (normalizedTitle.isNotBlank()) {
-            dao.findByNormalizedMetadata(normalizedTitle, normalizedArtist)?.takeIfFresh()?.let {
-                return it
-            }
+        dao.getBySongId(songId)?.takeIfFreshAndValid(
+            expectedSongId = songId,
+            normalizedTitle = normalizedTitle,
+            normalizedArtist = normalizedArtist,
+            expectedTitle = expectedTitle,
+            expectedArtists = expectedArtists,
+            expectedDurationSec = expectedDurationSec,
+        )?.let { return it }
+        if (normalizedTitle.isNotBlank() && normalizedArtist.isNotBlank()) {
+            dao.findByNormalizedMetadata(normalizedTitle, normalizedArtist)?.takeIfFreshAndValid(
+                expectedSongId = songId,
+                normalizedTitle = normalizedTitle,
+                normalizedArtist = normalizedArtist,
+                expectedTitle = expectedTitle,
+                expectedArtists = expectedArtists,
+                expectedDurationSec = expectedDurationSec,
+            )?.let { return it }
         }
         return null
     }

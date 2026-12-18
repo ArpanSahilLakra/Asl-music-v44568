@@ -93,8 +93,8 @@ fun CanvasArtworkPlayer(
     // nothing to show with the app in the background, and a looping canvas kept decoding there for nobody
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val shouldPlay = isPlaying && lifecycle.isAtLeast(Lifecycle.State.STARTED)
-    LaunchedEffect(isVideoReady) { currentOnReadyChange?.invoke(isVideoReady) }
-    DisposableEffect(Unit) { onDispose { currentOnReadyChange?.invoke(false) } }
+    LaunchedEffect(initial, isVideoReady) { currentOnReadyChange?.invoke(isVideoReady) }
+    DisposableEffect(initial) { onDispose { currentOnReadyChange?.invoke(false) } }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val mediaSourceFactory =

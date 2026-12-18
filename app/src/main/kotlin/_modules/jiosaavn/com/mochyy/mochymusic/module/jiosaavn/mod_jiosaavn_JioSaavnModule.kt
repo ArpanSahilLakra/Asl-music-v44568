@@ -96,8 +96,9 @@ class JioSaavnModule : SourceModule {
             album = track.album,
             durationMs = track.durationMs,
             isrc = track.isrc,
+            sourceId = track.sourceId,
         )
-        val key = "${normalizedTrack.title}|${normalizedTrack.artists.joinToString(",")}"
+        val key = "${normalizedTrack.title}|${normalizedTrack.artists.joinToString(",")}|${normalizedTrack.durationMs ?: ""}|${normalizedTrack.album.orEmpty()}|${normalizedTrack.isrc.orEmpty()}|${normalizedTrack.sourceId.orEmpty()}"
         val missedAt = misses[key]
         if (missedAt != null && System.currentTimeMillis() - missedAt < MissMemoryMs) {
             report(DiagnosticStep("Find the song", false, "Not on JioSaavn"))

@@ -1468,21 +1468,23 @@ private fun CoverPicture(thumbnailUrl: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val decodePx = com.mochyy.mochymusic.core.device.Realme15DeviceCapabilityManager
         .renderingProfile.value.artworkDecodeSizePx
-    val imageRequest = remember(thumbnailUrl, decodePx) {
-        ImageRequest.Builder(context)
-            .data(thumbnailUrl?.resize(decodePx, decodePx))
-            .allowHardware(true)
-            .size(CoilSize(decodePx, decodePx))
-            .precision(Precision.INEXACT)
-            .crossfade(false)
-            .build()
+    androidx.compose.runtime.key(thumbnailUrl) {
+        val imageRequest = remember(thumbnailUrl, decodePx) {
+            ImageRequest.Builder(context)
+                .data(thumbnailUrl?.resize(decodePx, decodePx))
+                .allowHardware(true)
+                .size(CoilSize(decodePx, decodePx))
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
     }
-    AsyncImage(
-        model = imageRequest,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
 }
 
 @Composable
@@ -2071,7 +2073,9 @@ private fun CoverCanvasLayer(
 ) {
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current
-    var canvasArtwork by remember(trackInfo.mediaId) { mutableStateOf<CanvasArtwork?>(null) }
+    var canvasArtwork by remember(trackInfo.mediaId, trackInfo.title, trackInfo.artist) {
+        mutableStateOf<CanvasArtwork?>(null)
+    }
     val liteMode = com.mochyy.mochymusic.core.device.LiteMode.isEnabled
     val canvasEnabled = rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true).value && !alternateStyle && !liteMode
     val canvasWifiOnly by rememberPreference(CanvasWifiOnlyKey, defaultValue = true)
@@ -2079,23 +2083,25 @@ private fun CoverCanvasLayer(
         val mediaId = trackInfo.mediaId
         val titleStr = trackInfo.title
         val artistStr = trackInfo.artist
+        canvasArtwork = null
         if (!canvasEnabled || mediaId.isBlank() || titleStr.isBlank() || artistStr.isBlank()) {
-            canvasArtwork = null
             return@LaunchedEffect
         }
 
         val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
         if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) {
-            canvasArtwork = null
             return@LaunchedEffect
         }
         // data saver keeps the cover still, a canvas is a video loop
         if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) {
-            canvasArtwork = null
             return@LaunchedEffect
         }
 
-        val cached = CanvasArtworkPlaybackCache.get(mediaId)
+        val cached = CanvasArtworkPlaybackCache.get(
+            mediaId = mediaId,
+            expectedTitle = titleStr,
+            expectedArtist = artistStr,
+        )
         if (cached != null) {
             canvasArtwork = cached
             return@LaunchedEffect
@@ -2103,7 +2109,9 @@ private fun CoverCanvasLayer(
 
         val normTitle = normalizeCanvasSongTitle(titleStr)
         val normArtist = normalizeCanvasArtistName(artistStr)
-        if (normTitle.length < 2 || normArtist.length < 2) return@LaunchedEffect
+        if (normTitle.length < 2 || normArtist.length < 2) {
+            return@LaunchedEffect
+        }
         // the song's length tells a studio recording from a live one with the same title
         val durationSec = playerConnection?.mediaMetadata?.value
             ?.takeIf { it.id == mediaId }?.duration?.takeIf { it > 0 }
@@ -2115,8 +2123,15 @@ private fun CoverCanvasLayer(
                 ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
         }
         if (res != null) {
-            CanvasArtworkPlaybackCache.put(mediaId, res)
-            canvasArtwork = res
+            CanvasArtworkPlaybackCache.put(
+                mediaId = mediaId,
+                artwork = res,
+                expectedTitle = titleStr,
+                expectedArtist = artistStr,
+            )
+            if (trackInfo.mediaId == mediaId && trackInfo.title == titleStr && trackInfo.artist == artistStr) {
+                canvasArtwork = res
+            }
         }
     }
 

@@ -129,7 +129,7 @@ private fun AppleMusicBackground(thumbnailUrl: String?, modifier: Modifier = Mod
     val fallbackColorInt = MaterialTheme.colorScheme.primaryContainer.toArgb()
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
 
-    var palette by remember { mutableStateOf<List<Color>>(emptyList()) }
+    var palette by remember(thumbnailUrl) { mutableStateOf<List<Color>>(emptyList()) }
 
     LaunchedEffect(thumbnailUrl) {
         if (thumbnailUrl == null) {

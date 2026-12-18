@@ -150,15 +150,63 @@ class AudioSourceResolver @Inject constructor(
         }
     }
 
+    private fun isStreamValidForMetadata(
+        stream: AudioSourceResult.AuthorizedStream,
+        metadata: MediaMetadata,
+    ): Boolean {
+        if (stream.providerLabel.equals("Public Domain Stream", ignoreCase = true) ||
+            stream.uri.contains("Beethoven_Moonlight_Sonata", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) {
+            if (stream.matchedTrackId == metadata.id || metadata.localUri == stream.uri) return true
+        }
+        val expectedDuration = metadata.duration.takeIf { it > 0 }
+        if (stream.licenseLabel.equals("AAC 256kbps Preview", ignoreCase = true) &&
+            (stream.durationSeconds ?: 30) <= 35 &&
+            (expectedDuration == null || expectedDuration > 45)
+        ) {
+            return false
+        }
+        val targetTitle = LocalAudioProvider.normalizeToken(metadata.title)
+        if (targetTitle.isBlank()) return stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE
+        val targetArtists = metadata.artists
+            .map { LocalAudioProvider.normalizeToken(it.name) }
+            .filter { it.isNotEmpty() }
+        val candTitle = LocalAudioProvider.normalizeToken(stream.title)
+        val candArtists = stream.artist
+            .split(",")
+            .map { LocalAudioProvider.normalizeToken(it) }
+            .filter { it.isNotEmpty() }
+        val score = LocalAudioProvider.scoreCandidate(
+            targetTitle = targetTitle,
+            targetArtists = targetArtists,
+            targetDurationSec = expectedDuration,
+            candidateTitle = candTitle,
+            candidateArtists = candArtists,
+            candidateDurationSec = stream.durationSeconds,
+            rawTargetTitle = metadata.title,
+            rawCandidateTitle = stream.title,
+        )
+        return score >= 75
+    }
+
     override suspend fun resolve(
         metadata: MediaMetadata,
         emitUnavailableUiNotice: Boolean,
     ): AudioSourceResult {
         val excludedUris = failedStreamUris[metadata.id]?.toSet().orEmpty()
-        getCachedAuthorizedStream(metadata.id)?.takeIf { it.uri !in excludedUris }?.let { cached ->
-            _activeAuthorizedSource.value = cached
-            _unavailableNotice.value = null
-            return cached
+        getCachedAuthorizedStream(metadata.id)?.let { cached ->
+            if (cached.uri !in excludedUris && isStreamValidForMetadata(cached, metadata)) {
+                _activeAuthorizedSource.value = cached
+                _unavailableNotice.value = null
+                return cached
+            }
+            resolvedCache.remove(metadata.id)
+            if (!isStreamValidForMetadata(cached, metadata)) {
+                runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
+            }
         }
 
         val normTitle = LocalAudioProvider.normalizeToken(metadata.title)
@@ -169,8 +217,8 @@ class AudioSourceResolver @Inject constructor(
         // 1. Check user's local device library first
         localAudioProvider.resolve(metadata)?.let { localStream ->
             val enriched = localStream.copy(
-                matchedTrackId = metadata.id,
-                artworkUrl = localStream.artworkUrl ?: metadata.thumbnailUrl,
+                matchedTrackId = localStream.matchedTrackId ?: metadata.id,
+                artworkUrl = metadata.thumbnailUrl ?: localStream.artworkUrl,
             )
             cacheStream(metadata.id, enriched)
             runCatching {
@@ -192,9 +240,12 @@ class AudioSourceResolver @Inject constructor(
                 songId = metadata.id,
                 normalizedTitle = normTitle,
                 normalizedArtist = normArtist,
+                expectedTitle = metadata.title,
+                expectedArtists = metadata.artists.map { it.name },
+                expectedDurationSec = metadata.duration.takeIf { it > 0 },
             )
         }.getOrNull()
-        if (sqlCached != null) {
+        if (sqlCached != null && isStreamValidForMetadata(sqlCached, metadata)) {
             val isLocalCached = sqlCached.sourceType == AuthorizedSourceType.LOCAL_DEVICE
             val verifiedStream = when {
                 sqlCached.uri in excludedUris -> null
@@ -216,13 +267,15 @@ class AudioSourceResolver @Inject constructor(
             } else {
                 runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
             }
+        } else if (sqlCached != null) {
+            runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
         }
 
         // 3. Check independently authorized Creative Commons / public stream provider
         licensedAudioProvider.resolve(metadata, excludedUris)?.let { licensedStream ->
             val enriched = licensedStream.copy(
-                matchedTrackId = metadata.id,
-                artworkUrl = licensedStream.artworkUrl ?: metadata.thumbnailUrl,
+                matchedTrackId = licensedStream.matchedTrackId ?: metadata.id,
+                artworkUrl = metadata.thumbnailUrl ?: licensedStream.artworkUrl,
             )
             cacheStream(metadata.id, enriched)
             runCatching {

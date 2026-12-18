@@ -6,21 +6,50 @@ import com.mochyy.mochymusic.canvas.CanvasArtwork
 
 object CanvasArtworkPlaybackCache {
     private const val defaultMaxSize = 256
-    private val map = LinkedHashMap<String, CanvasArtwork>(defaultMaxSize, 0.75f, true)
+
+    private data class CachedCanvasEntry(
+        val artwork: CanvasArtwork,
+        val normalizedTitleKey: String,
+        val normalizedArtistKey: String,
+    )
+
+    private val map = LinkedHashMap<String, CachedCanvasEntry>(defaultMaxSize, 0.75f, true)
     @Volatile private var maxSize = defaultMaxSize
 
     @Synchronized
-    fun get(mediaId: String): CanvasArtwork? {
+    fun get(
+        mediaId: String,
+        expectedTitle: String? = null,
+        expectedArtist: String? = null,
+    ): CanvasArtwork? {
         if (maxSize <= 0) return null
-        return map[mediaId]
+        val entry = map[mediaId] ?: return null
+        val wantedTitle = expectedTitle?.takeIf { it.isNotBlank() }?.let(::normalizeCanvasSongTitle)?.lowercase()
+        val wantedArtist = expectedArtist?.takeIf { it.isNotBlank() }?.let(::normalizeCanvasArtistName)?.lowercase()
+        if (wantedTitle != null && entry.normalizedTitleKey.isNotEmpty() && entry.normalizedTitleKey != wantedTitle) {
+            map.remove(mediaId)
+            return null
+        }
+        if (wantedArtist != null && entry.normalizedArtistKey.isNotEmpty() && entry.normalizedArtistKey != wantedArtist) {
+            map.remove(mediaId)
+            return null
+        }
+        return entry.artwork
     }
 
     @Synchronized
-    fun put(mediaId: String, artwork: CanvasArtwork) {
+    fun put(
+        mediaId: String,
+        artwork: CanvasArtwork,
+        expectedTitle: String? = null,
+        expectedArtist: String? = null,
+    ) {
         val limit = maxSize
         if (limit <= 0) return
         if (mediaId.isBlank()) return
-        map[mediaId] = artwork
+        val titleKey = expectedTitle?.takeIf { it.isNotBlank() }?.let(::normalizeCanvasSongTitle)?.lowercase().orEmpty()
+        val artistKey = expectedArtist?.takeIf { it.isNotBlank() }?.let(::normalizeCanvasArtistName)?.lowercase().orEmpty()
+        map[mediaId] = CachedCanvasEntry(artwork, titleKey, artistKey)
         while (map.size > limit) {
             val it = map.entries.iterator()
             if (it.hasNext()) {
@@ -28,6 +57,11 @@ object CanvasArtworkPlaybackCache {
                 it.remove()
             }
         }
+    }
+
+    @Synchronized
+    fun invalidate(mediaId: String) {
+        map.remove(mediaId)
     }
 
     @Synchronized

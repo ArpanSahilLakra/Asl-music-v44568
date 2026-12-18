@@ -226,6 +226,7 @@ class LicensedAudioProvider @Inject constructor(
             // 1. Try JioSaavn Catalog API (Full-length AAC 320/160kbps streams)
             resolveFromJioSaavn(
                 queries = queries,
+                rawTargetTitle = metadata.title,
                 targetTitle = targetTitle,
                 targetArtists = targetArtists,
                 targetDurationSec = targetDurationSec,
@@ -235,43 +236,31 @@ class LicensedAudioProvider @Inject constructor(
             // 2. Try Audius Public Catalog API (Full-length Creative Commons & independent streams)
             resolveFromAudiusSearch(
                 queries = queries,
+                rawTargetTitle = metadata.title,
                 targetTitle = targetTitle,
                 targetArtists = targetArtists,
                 targetDurationSec = targetDurationSec,
                 excludedUris = excludedUris,
             )?.let { return@withContext it }
 
-            // 3. Try Apple Music / iTunes Public Catalog API (Official AAC .m4a streams)
-            resolveFromItunesCatalog(
-                queries = queries,
-                targetTitle = targetTitle,
-                targetArtists = targetArtists,
-                targetDurationSec = targetDurationSec,
-                excludedUris = excludedUris,
-            )?.let { return@withContext it }
+            // 3. Try Apple Music / iTunes Public Catalog API (only when requested track is a short preview or exact match without overriding longer tracks)
+            if (targetDurationSec == null || targetDurationSec <= 60) {
+                resolveFromItunesCatalog(
+                    queries = queries,
+                    rawTargetTitle = metadata.title,
+                    targetTitle = targetTitle,
+                    targetArtists = targetArtists,
+                    targetDurationSec = targetDurationSec,
+                    excludedUris = excludedUris,
+                )?.let { return@withContext it }
+            }
 
-            // 4. Fallback to Audius Trending Creative Commons stream (verified reachable)
-            resolveFromAudiusTrendingFallback(metadata, excludedUris)?.let { return@withContext it }
-
-            // 5. Last-resort verified Apple Music / iTunes fallback by artist or popular catalog
-            resolveFromItunesFallback(metadata, primaryArtist, excludedUris)?.let { return@withContext it }
-
-            // 6. Guaranteed Public Domain / Creative Commons Fallback Stream for Emulator & Unmatched Tracks
-            AudioSourceResult.AuthorizedStream(
-                uri = "https://upload.wikimedia.org/wikipedia/commons/b/b2/Beethoven_Moonlight_Sonata_%281st_movement%29.ogg",
-                title = metadata.title.ifBlank { "Classical Masterpiece" },
-                artist = metadata.artists.firstOrNull()?.name?.ifBlank { "Ludwig van Beethoven" } ?: "Public Domain",
-                sourceType = AuthorizedSourceType.LICENSED_CREATIVE_COMMONS,
-                providerLabel = "Public Domain Stream",
-                licenseLabel = "Creative Commons Public Domain",
-                mimeType = "audio/ogg",
-                durationSeconds = metadata.duration.takeIf { it > 0 } ?: 300,
-                matchedTrackId = metadata.id,
-            )
+            null
         }
 
     private fun resolveFromJioSaavn(
         queries: List<String>,
+        rawTargetTitle: String,
         targetTitle: String,
         targetArtists: List<String>,
         targetDurationSec: Int?,
@@ -341,8 +330,10 @@ class LicensedAudioProvider @Inject constructor(
                     candidateTitle = candTitle,
                     candidateArtists = candArtists,
                     candidateDurationSec = durationSec,
+                    rawTargetTitle = rawTargetTitle,
+                    rawCandidateTitle = rawTitle,
                 )
-                if (score >= 45) {
+                if (score >= 75) {
                     val variants = buildList {
                         if (has320) {
                             add(decrypted.replace("_96.", "_320.").replace("_160.", "_320.") to "AAC 320kbps")
@@ -393,6 +384,7 @@ class LicensedAudioProvider @Inject constructor(
 
     private fun resolveFromAudiusSearch(
         queries: List<String>,
+        rawTargetTitle: String,
         targetTitle: String,
         targetArtists: List<String>,
         targetDurationSec: Int?,
@@ -431,6 +423,7 @@ class LicensedAudioProvider @Inject constructor(
                 targetDurationSec = targetDurationSec,
                 baseUrl = base,
                 excludedUris = excludedUris,
+                rawTargetTitle = rawTargetTitle,
             ).take(4)
 
             for (candidate in ranked) {
@@ -446,6 +439,7 @@ class LicensedAudioProvider @Inject constructor(
 
     private fun resolveFromItunesCatalog(
         queries: List<String>,
+        rawTargetTitle: String,
         targetTitle: String,
         targetArtists: List<String>,
         targetDurationSec: Int?,
@@ -494,12 +488,14 @@ class LicensedAudioProvider @Inject constructor(
                         candidateTitle = candTitle,
                         candidateArtists = candArtists,
                         candidateDurationSec = candDuration,
+                        rawTargetTitle = rawTargetTitle,
+                        rawCandidateTitle = item.trackName,
                     )
                     item to score
                 }
                 .sortedByDescending { it.second }
 
-            val candidates = scored.filter { it.second >= 40 }.ifEmpty { scored.filter { it.second >= 25 } }.take(3)
+            val candidates = scored.filter { it.second >= 75 }.take(3)
             for ((item, _) in candidates) {
                 val previewUrl = item.previewUrl ?: continue
                 val probe = probeStreamUrl(previewUrl, mapOf("User-Agent" to BROWSER_UA))
@@ -523,132 +519,6 @@ class LicensedAudioProvider @Inject constructor(
         return null
     }
 
-    private fun resolveFromAudiusTrendingFallback(
-        metadata: MediaMetadata,
-        excludedUris: Set<String> = emptySet(),
-    ): AudioSourceResult.AuthorizedStream? {
-        val base = activeBaseUrl()
-        val trendingUrl = "$base/v1/tracks/trending".toHttpUrlOrNull()
-            ?.newBuilder()
-            ?.addQueryParameter("limit", "15")
-            ?.addQueryParameter("app_name", APP_NAME_PARAM)
-            ?.build()
-            ?: return null
-
-        val request = Request.Builder()
-            .url(trendingUrl)
-            .get()
-            .header("Accept", "application/json")
-            .build()
-
-        val body = runCatching {
-            httpClient.newCall(request).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                res.body?.string()
-            }
-        }.getOrNull() ?: return null
-
-        val parsed = runCatching {
-            json.decodeFromString(AudiusSearchResponse.serializer(), body)
-        }.getOrNull() ?: return null
-
-        val streamable = parsed.data.filter { track ->
-            track.id.isNotBlank() &&
-                track.isStreamable &&
-                "$base/v1/tracks/${track.id}/stream?app_name=$APP_NAME_PARAM" !in excludedUris
-        }
-        if (streamable.isEmpty()) return null
-
-        val startIndex = (metadata.id.hashCode() and Int.MAX_VALUE) % streamable.size
-        val maxAttempts = minOf(streamable.size, 6)
-        for (offset in 0 until maxAttempts) {
-            val pick = streamable[(startIndex + offset) % streamable.size]
-            val streamUrl = "$base/v1/tracks/${pick.id}/stream?app_name=$APP_NAME_PARAM"
-            val probe = probeStreamUrl(streamUrl, mapOf("User-Agent" to BROWSER_UA))
-            val verifiedUrl = probe.playableUrl
-            if (verifiedUrl != null && verifiedUrl !in excludedUris) {
-                return AudioSourceResult.AuthorizedStream(
-                    uri = verifiedUrl,
-                    title = metadata.title.ifBlank { pick.title },
-                    artist = metadata.artists.joinToString(", ") { it.name }.ifBlank {
-                        pick.user?.name ?: "Independent Artist"
-                    },
-                    sourceType = AuthorizedSourceType.LICENSED_CREATIVE_COMMONS,
-                    providerLabel = "Audius Authorized Catalog",
-                    licenseLabel = pick.license?.takeIf { it.isNotBlank() } ?: "Creative Commons Stream",
-                    mimeType = "audio/mpeg",
-                    durationSeconds = pick.duration ?: metadata.duration.takeIf { it > 0 },
-                    matchedTrackId = pick.id,
-                )
-            }
-        }
-        return null
-    }
-
-    private fun resolveFromItunesFallback(
-        metadata: MediaMetadata,
-        primaryArtist: String,
-        excludedUris: Set<String> = emptySet(),
-    ): AudioSourceResult.AuthorizedStream? {
-        val fallbackQueries = listOfNotNull(
-            primaryArtist.takeIf { it.isNotBlank() },
-            "top hits",
-        )
-        for (query in fallbackQueries) {
-            val url = ITUNES_SEARCH_URL.toHttpUrlOrNull()
-                ?.newBuilder()
-                ?.addQueryParameter("term", query)
-                ?.addQueryParameter("media", "music")
-                ?.addQueryParameter("entity", "song")
-                ?.addQueryParameter("limit", "10")
-                ?.build()
-                ?: continue
-            val request = Request.Builder()
-                .url(url)
-                .get()
-                .header("Accept", "application/json")
-                .build()
-            val body = runCatching {
-                httpClient.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@use null
-                    res.body?.string()
-                }
-            }.getOrNull() ?: continue
-            val parsed = runCatching {
-                json.decodeFromString(ItunesSearchResponse.serializer(), body)
-            }.getOrNull() ?: continue
-
-            val playable = parsed.results.filter {
-                !it.previewUrl.isNullOrBlank() && it.previewUrl !in excludedUris
-            }
-            if (playable.isEmpty()) continue
-            val startIndex = (metadata.id.hashCode() and Int.MAX_VALUE) % playable.size
-            for (offset in 0 until minOf(playable.size, 4)) {
-                val pick = playable[(startIndex + offset) % playable.size]
-                val previewUrl = pick.previewUrl ?: continue
-                val probe = probeStreamUrl(previewUrl, mapOf("User-Agent" to BROWSER_UA))
-                val verifiedUrl = probe.playableUrl
-                if (verifiedUrl != null && verifiedUrl !in excludedUris) {
-                    return AudioSourceResult.AuthorizedStream(
-                        uri = verifiedUrl,
-                        title = metadata.title.ifBlank { pick.trackName ?: "Authorized Track" },
-                        artist = metadata.artists.joinToString(", ") { it.name }.ifBlank {
-                            pick.artistName ?: "Catalog Artist"
-                        },
-                        sourceType = AuthorizedSourceType.LICENSED_CREATIVE_COMMONS,
-                        providerLabel = "Apple Music Catalog",
-                        licenseLabel = "AAC 256kbps Preview",
-                        mimeType = "audio/mp4",
-                        durationSeconds = 30,
-                        matchedTrackId = pick.trackId?.toString(),
-                        artworkUrl = pick.artworkUrl100?.replace("100x100bb", "600x600bb"),
-                    )
-                }
-            }
-        }
-        return null
-    }
-
     internal fun rankAuthorizedTracks(
         tracks: List<AudiusTrackDto>,
         targetTitle: String,
@@ -656,6 +526,7 @@ class LicensedAudioProvider @Inject constructor(
         targetDurationSec: Int?,
         baseUrl: String = activeBaseUrl(),
         excludedUris: Set<String> = emptySet(),
+        rawTargetTitle: String? = null,
     ): List<AudioSourceResult.AuthorizedStream> {
         return tracks
             .filter { track ->
@@ -677,8 +548,10 @@ class LicensedAudioProvider @Inject constructor(
                     candidateTitle = candTitle,
                     candidateArtists = candArtists,
                     candidateDurationSec = track.duration,
+                    rawTargetTitle = rawTargetTitle,
+                    rawCandidateTitle = track.title,
                 )
-                if (score >= 55) track to score else null
+                if (score >= 75) track to score else null
             }
             .sortedByDescending { it.second }
             .map { (track, _) ->
@@ -707,47 +580,17 @@ class LicensedAudioProvider @Inject constructor(
         targetDurationSec: Int?,
         baseUrl: String = activeBaseUrl(),
         excludedUris: Set<String> = emptySet(),
+        rawTargetTitle: String? = null,
     ): AudioSourceResult.AuthorizedStream? {
-        val best = tracks
-            .filter { track ->
-                track.id.isNotBlank() &&
-                    track.isStreamable &&
-                    "$baseUrl/v1/tracks/${track.id}/stream?app_name=$APP_NAME_PARAM" !in excludedUris
-            }
-            .mapNotNull { track ->
-                val candTitle = LocalAudioProvider.normalizeToken(track.title)
-                val candArtists = listOfNotNull(
-                    track.user?.name?.let { LocalAudioProvider.normalizeToken(it) },
-                    track.user?.handle?.let { LocalAudioProvider.normalizeToken(it) },
-                ).filter { it.isNotEmpty() }
-
-                val score = LocalAudioProvider.scoreCandidate(
-                    targetTitle = targetTitle,
-                    targetArtists = targetArtists,
-                    targetDurationSec = targetDurationSec,
-                    candidateTitle = candTitle,
-                    candidateArtists = candArtists,
-                    candidateDurationSec = track.duration,
-                )
-                if (score >= 55) track to score else null
-            }
-            .maxByOrNull { it.second }
-            ?.first ?: return null
-
-        val streamUrl = "$baseUrl/v1/tracks/${best.id}/stream?app_name=$APP_NAME_PARAM"
-        val licenseText = best.license?.takeIf { it.isNotBlank() }
-            ?: "Authorized Public Stream (Audius / CC)"
-
-        return AudioSourceResult.AuthorizedStream(
-            uri = streamUrl,
-            title = best.title,
-            artist = best.user?.name?.ifBlank { best.user.handle } ?: "Independent Artist",
-            sourceType = AuthorizedSourceType.LICENSED_CREATIVE_COMMONS,
-            providerLabel = "Audius Authorized Catalog",
-            licenseLabel = licenseText,
-            mimeType = "audio/mpeg",
-            durationSeconds = best.duration,
-        )
+        return rankAuthorizedTracks(
+            tracks = tracks,
+            targetTitle = targetTitle,
+            targetArtists = targetArtists,
+            targetDurationSec = targetDurationSec,
+            baseUrl = baseUrl,
+            excludedUris = excludedUris,
+            rawTargetTitle = rawTargetTitle,
+        ).firstOrNull()
     }
 
     private fun decryptSaavnUrl(encrypted: String): String? = runCatching {

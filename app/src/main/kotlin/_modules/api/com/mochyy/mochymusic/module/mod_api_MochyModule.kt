@@ -92,6 +92,7 @@ data class TrackQuery(
     val album: String? = null,
     val durationMs: Long? = null,
     val isrc: String? = null,
+    val sourceId: String? = null,
 )
 
 /**

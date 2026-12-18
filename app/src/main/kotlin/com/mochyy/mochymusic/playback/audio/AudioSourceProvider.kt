@@ -128,7 +128,8 @@ sealed interface AudioSourceResult {
                     if (!mimeType.isNullOrBlank()) {
                         setMimeType(mimeType)
                     }
-                    setCustomCacheKey("authorized|$providerLabel|$mediaId")
+                    val streamKeyTag = matchedTrackId?.takeIf { it.isNotBlank() } ?: uri.hashCode().toUInt().toString(16)
+                    setCustomCacheKey("authorized|$providerLabel|$mediaId|$streamKeyTag")
                     if (fallbackMetadata != null) {
                         setTag(fallbackMetadata)
                     }

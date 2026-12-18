@@ -154,6 +154,7 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
     private var previousUid: Int? = null
     private var nextUid: Int? = null
     private var queueIndex = -1
+    private var playingFromPlaceholder = false
 
     /** A song left for one that wasn't beside it (a jump in the queue): it slides away on its own. */
     private var outgoing: CarouselSong? = null
@@ -172,7 +173,8 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
         lastTrack = track
         val items = queue.items
         val index = queue.currentIndex
-        val now = if (index in items.indices) {
+        val hasQueueItem = index in items.indices
+        val now = if (hasQueueItem) {
             songOf(items[index], step, track, current = true)
         } else {
             // no queue to read yet: the song the player says is on
@@ -180,7 +182,8 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
             CarouselSong(track.mediaId.hashCode(), track.mediaId, track.title, track.artist, track.album, track.thumbnailUrl, step)
         }
         val last = playing
-        if (last != null && last.uid != now.uid) {
+        val sameSongJoiningQueue = playingFromPlaceholder && hasQueueItem && last != null && last.mediaId == now.mediaId
+        if (last != null && last.uid != now.uid && !sameSongJoiningQueue) {
             // the song changed: a swipe's skip still waiting would be a second one, and a skip that was waiting on this is confirmed
             pendingSkip = null
             expectedStep = null
@@ -194,6 +197,7 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
             outgoing = if (now.uid != nextUid && now.uid != previousUid) last else null
             step += delta
         }
+        playingFromPlaceholder = !hasQueueItem
         val current = now.copy(step = step)
         playing = current
         queueIndex = index
@@ -206,7 +210,7 @@ class SongCarousel internal constructor(private val scope: CoroutineScope) {
             add(current)
             items.getOrNull(index + 1)?.let { add(songOf(it, step + 1, track, current = false)) }
             // the leaving song keeps its place; a neighbour sharing it waits until it's gone
-            if (gone != null && none { it.uid == gone.uid }) {
+            if (gone != null && gone.uid != current.uid && none { it.uid == gone.uid }) {
                 removeAll { it.step == gone.step }
                 add(gone)
             }

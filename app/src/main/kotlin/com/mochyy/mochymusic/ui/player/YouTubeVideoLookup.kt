@@ -77,23 +77,22 @@ suspend fun ownMusicVideo(mediaId: String): OfficialMusicVideo? =
 // just the official video's id, for when its captions are wanted and not its picture; misses are kept too, so a song is searched once
 suspend fun findOfficialMusicVideoId(title: String, artist: String): String? {
     if (title.isBlank() || artist.isBlank()) return null
-    val key = "$title|$artist"
+    val normalizedTitle = normalizeCanvasSongTitle(title)
+    val normalizedArtist = normalizeCanvasArtistName(artist)
+    if (normalizedTitle.isBlank() || normalizedArtist.isBlank()) return null
+    val key = "${normalizedTitle.lowercase()}|${normalizedArtist.lowercase()}"
     if (OfficialVideoIdCache.contains(key)) return OfficialVideoIdCache.get(key)
 
     val results = YouTube.search(query = "$title $artist", filter = YouTube.SearchFilter.FILTER_VIDEO)
         .getOrElse { return null }.items
 
-    val normalizedTitle = normalizeCanvasSongTitle(title)
-    val normalizedArtist = normalizeCanvasArtistName(artist)
-
     val match = results
         .filterIsInstance<SongItem>()
         .filter { it.musicVideoType == MUSIC_VIDEO_TYPE_OMV }
         .firstOrNull { candidate ->
-            val candidateTitle = normalizeCanvasSongTitle(candidate.title)
-            val candidateArtist = normalizeCanvasArtistName(candidate.artists.joinToString { it.name })
-            (candidateTitle.contains(normalizedTitle, ignoreCase = true) || normalizedTitle.contains(candidateTitle, ignoreCase = true)) &&
-                (candidateArtist.contains(normalizedArtist, ignoreCase = true) || normalizedArtist.contains(candidateArtist, ignoreCase = true))
+            val candidateArtist = candidate.artists.joinToString(", ") { it.name }
+            com.mochyy.mochymusic.canvas.CanvasMatch.sameSong(candidate.title, title) &&
+                com.mochyy.mochymusic.canvas.CanvasMatch.sameArtist(candidateArtist, artist)
         }
     OfficialVideoIdCache.put(key, match?.id)
     return match?.id
