@@ -158,6 +158,19 @@ fun AudioSourceUnavailableDialog() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                Text(
+                    text = if (currentNotice.triedModules.isNotEmpty()) {
+                        "Tried modules: ${currentNotice.triedModules.joinToString(", ")}"
+                    } else {
+                        "Tried modules: none enabled"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("unavailable_tried_modules_text"),
+                )
+
                 if (currentNotice.localSuggestions.isNotEmpty()) {
                     Text(
                         text = "Available Local Library Tracks",

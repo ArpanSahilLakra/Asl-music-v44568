@@ -5940,11 +5940,21 @@ class MusicService :
                 runCatching {
                     val metadata = resolveMediaMetadataFor(id, item)
                     val resolved = metadata?.let {
-                        audioSourceResolver.resolve(it, emitUnavailableUiNotice = false)
+                        audioSourceResolver.resolve(
+                            it,
+                            emitUnavailableUiNotice = false,
+                            includeLicensedProviders = false,
+                        )
                     } as? com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream
 
                     if (resolved != null && resolved.sourceType != com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE) {
-                        warmAuthorizedStream(id, resolved.uri, warmBytes, resolved.matchedTrackId)
+                        warmAuthorizedStream(
+                            id,
+                            resolved.uri,
+                            warmBytes,
+                            resolved.matchedTrackId,
+                            resolved.durationSeconds,
+                        )
                     } else if (youTubeFirst) {
                         warmStart(id, warmBytes)
                     }
@@ -5971,14 +5981,16 @@ class MusicService :
         return found
     }
 
-    private fun authorizedCacheKey(mediaId: String, streamUrl: String, matchedTrackId: String? = null): String {
+    private fun authorizedCacheKey(
+        mediaId: String,
+        streamUrl: String,
+        matchedTrackId: String? = null,
+        durationSeconds: Int? = null,
+    ): String {
         val uriTag = streamUrl.hashCode().toUInt().toString(16)
-        val trackTag = matchedTrackId?.takeIf { it.isNotBlank() && it != mediaId }
-        return if (trackTag != null) {
-            "${ModuleCacheKeyPrefix}authorized|$mediaId|$trackTag|$uriTag"
-        } else {
-            "${ModuleCacheKeyPrefix}authorized|$mediaId|$uriTag"
-        }
+        val trackTag = matchedTrackId?.takeIf { it.isNotBlank() && it != mediaId } ?: "0"
+        val durationTag = "d${durationSeconds ?: 0}"
+        return "${ModuleCacheKeyPrefix}authorized|$mediaId|$trackTag|$durationTag|$uriTag"
     }
 
     /**
@@ -5990,13 +6002,14 @@ class MusicService :
         streamUrl: String,
         bytesToWarm: Long,
         matchedTrackId: String? = null,
+        durationSeconds: Int? = null,
     ) {
         if (!streamUrl.startsWith("http://", ignoreCase = true) &&
             !streamUrl.startsWith("https://", ignoreCase = true)
         ) {
             return
         }
-        val cacheKey = authorizedCacheKey(mediaId, streamUrl, matchedTrackId)
+        val cacheKey = authorizedCacheKey(mediaId, streamUrl, matchedTrackId, durationSeconds)
         if (playerCache.isCached(cacheKey, 0, bytesToWarm)) return
 
         val headers = mapOf(
@@ -6462,64 +6475,98 @@ class MusicService :
         }
 
         val metadata = resolveMediaMetadataFor(mediaId, mediaItem)
+        val recentSkip = recentFailures(mediaId)
+        // 1. Check local device library and verified authorized cache for this songId first
         if (metadata != null) {
-            when (val resolved = audioSourceResolver.resolve(metadata, emitUnavailableUiNotice = false)) {
-                is com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream -> {
-                    val isLocal =
-                        resolved.sourceType == com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE
-                    resolvedSourceIds[mediaId] = resolved.providerLabel
-                    forgetModuleFacts(mediaId)
-                    scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                    notePlayingFrom(
+            val resolved = audioSourceResolver.resolve(
+                metadata = metadata,
+                emitUnavailableUiNotice = false,
+                includeLicensedProviders = false,
+                excludedProviderIds = recentSkip,
+            )
+            if (resolved is com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream) {
+                val isLocal =
+                    resolved.sourceType == com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE
+                val cachedModuleId = audioSourceResolver.getCachedModuleId(mediaId)
+                resolvedSourceIds[mediaId] = cachedModuleId ?: resolved.providerLabel
+                forgetModuleFacts(mediaId)
+                scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                notePlayingFrom(
+                    mediaId,
+                    PlayingFrom(
+                        if (isLocal) PlayingFrom.Device else (cachedModuleId ?: resolved.providerLabel),
+                        resolved.providerLabel,
+                        resolved.licenseLabel,
+                        resolved.matchedTrackId ?: mediaId,
+                    ),
+                )
+                val cacheKey = if (isLocal) {
+                    null
+                } else {
+                    authorizedCacheKey(
                         mediaId,
-                        PlayingFrom(
-                            if (isLocal) PlayingFrom.Device else resolved.providerLabel,
-                            resolved.providerLabel,
-                            resolved.licenseLabel,
-                            resolved.matchedTrackId ?: mediaId,
-                        ),
+                        resolved.uri,
+                        resolved.matchedTrackId,
+                        resolved.durationSeconds,
                     )
-                    val cacheKey = if (isLocal) null else authorizedCacheKey(mediaId, resolved.uri, resolved.matchedTrackId)
-                    if (cacheKey != null) {
-                        moduleStreamHeaders[cacheKey] = mapOf(
+                }
+                if (cacheKey != null) {
+                    val savedHeaders = audioSourceResolver.getCachedHeaders(mediaId)
+                    moduleStreamHeaders[cacheKey] = savedHeaders.ifEmpty {
+                        mapOf(
                             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
                         )
                     }
-                    return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
-                        streamUrl = resolved.uri,
-                        source = "${resolved.providerLabel} · ${resolved.licenseLabel}",
-                        cacheKey = cacheKey,
-                    )
                 }
-
-                is com.mochyy.mochymusic.playback.audio.AudioSourceResult.Unavailable -> Unit
+                return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
+                    streamUrl = resolved.uri,
+                    source = "${resolved.providerLabel} · ${resolved.licenseLabel}",
+                    cacheKey = cacheKey,
+                )
             }
         }
 
-        // Also check built-in non-YouTube source modules (Monochrome, JioSaavn, Apple Music)
+        // 2. Walk enabled usable modules in the exact order shown on the Modules screen
         val knownSourceId = _playingFrom.value[mediaId]?.matchedId?.takeIf { it.isNotBlank() && it != mediaId }
-        val trackQuery = trackQueryOf(mediaId) ?: metadata?.let {
-            com.mochyy.mochymusic.module.TrackQuery(
-                title = it.title,
-                artists = it.artists.map { a -> a.name },
-                album = it.album?.title,
-                durationMs = it.duration.takeIf { d -> d > 0 }?.times(1000L),
+        val baseQuery = trackQueryOf(mediaId)
+        val trackQuery = when {
+            baseQuery != null -> baseQuery.copy(
+                artists = baseQuery.artists.ifEmpty { metadata?.artists?.map { a -> a.name }.orEmpty() },
+                album = baseQuery.album ?: metadata?.album?.title,
+                durationMs = baseQuery.durationMs ?: metadata?.duration?.takeIf { d -> d > 0 }?.times(1000L),
+                sourceId = baseQuery.sourceId ?: knownSourceId,
+            )
+            metadata != null -> com.mochyy.mochymusic.module.TrackQuery(
+                title = metadata.title,
+                artists = metadata.artists.map { a -> a.name },
+                album = metadata.album?.title,
+                durationMs = metadata.duration.takeIf { d -> d > 0 }?.times(1000L),
                 sourceId = knownSourceId,
             )
+            else -> null
         }
+        var triedModuleNames: List<String> = emptyList()
         if (trackQuery != null) {
-            val skip = recentFailures(mediaId) + com.mochyy.mochymusic.modules.SourceModules.YouTubeId
+            val skip = recentSkip + com.mochyy.mochymusic.modules.SourceModules.YouTubeId
             when (val route = sourceModules.route(trackQuery, skip)) {
                 is com.mochyy.mochymusic.modules.SourceModules.Route.Module -> {
+                    audioSourceResolver.cacheModuleMatch(mediaId, metadata, route.module, route.stream)
                     return moduleStream(mediaId, route.module, route.stream)
                 }
-                else -> Unit
+                is com.mochyy.mochymusic.modules.SourceModules.Route.Exhausted -> {
+                    triedModuleNames = route.triedModuleNames
+                }
+                com.mochyy.mochymusic.modules.SourceModules.Route.YouTube -> Unit
             }
         }
 
+        // 3. Every enabled module exhausted — surface the unavailable dialog with tried modules
         if (emitUnavailableNotice) {
             if (metadata != null) {
-                audioSourceResolver.resolve(metadata, emitUnavailableUiNotice = true)
+                audioSourceResolver.publishUnavailableNotice(
+                    metadata = metadata,
+                    triedModules = triedModuleNames,
+                )
                 notifyPlaybackError(
                     "Audio source unavailable",
                     "No authorized audio source matched \"${metadata.title}\". Choose a local file or open YouTube Music.",
@@ -6636,7 +6683,8 @@ class MusicService :
         scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
         val uriTag = stream.url.hashCode().toUInt().toString(16)
         val matchedTag = stream.matched.id.takeIf { it.isNotBlank() } ?: "0"
-        val cacheKey = "$ModuleCacheKeyPrefix${module.info.id}|$mediaId|$matchedTag|$uriTag"
+        val durationSec = stream.matched.durationMs?.div(1000L)?.takeIf { it > 0L } ?: 0L
+        val cacheKey = "$ModuleCacheKeyPrefix${module.info.id}|$mediaId|$matchedTag|d$durationSec|$uriTag"
         moduleStreamHeaders[cacheKey] = stream.headers
         streamFacts.update { it + (mediaId to StreamFacts(codec = stream.codec, fromModule = true)) }
         notePlayingFrom(mediaId, PlayingFrom(module.info.id, module.info.name, stream.qualityLabel, stream.matched.id))

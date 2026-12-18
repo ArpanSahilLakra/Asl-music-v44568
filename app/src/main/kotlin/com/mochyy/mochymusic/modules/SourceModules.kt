@@ -112,9 +112,21 @@ class SourceModules @Inject constructor(
         return current.map { if (it in shown && reordered.isNotEmpty()) reordered.removeFirst() else it } + reordered
     }
 
-    /** whether [id] can play anything now: YouTube while it's on, a module when on and signed in */
-    fun isUsable(id: String): Boolean = isEnabled(id) &&
-        (id == YouTubeId || module(id)?.accountState() is AccountState.SignedIn)
+    @Volatile
+    internal var moduleTimeoutMs: Long = DefaultModuleTimeoutMs
+
+    /** whether [id] can play anything now: YouTube while it's on; signed-in modules require SignedIn, no-account modules remain usable while enabled */
+    fun isUsable(id: String): Boolean {
+        if (!isEnabled(id)) return false
+        if (id == YouTubeId) return true
+        val mod = module(id) ?: return false
+        val state = mod.accountState()
+        return if (mod.signIn != null) {
+            state is AccountState.SignedIn
+        } else {
+            state !is AccountState.SignedOut
+        }
+    }
 
     /** whether [id] can give a download: youtube always, since downloads have always fallen back to it, a module when on and signed in */
     fun isUsableForDownload(id: String): Boolean = id == YouTubeId || isUsable(id)
@@ -127,7 +139,10 @@ class SourceModules @Inject constructor(
         /** hand it to YouTube, by its video id */
         data object YouTube : Route
         /** every provider in [skip] or without it */
-        data object Exhausted : Route
+        data class Exhausted(
+            val triedModuleIds: List<String> = emptyList(),
+            val triedModuleNames: List<String> = emptyList(),
+        ) : Route
     }
 
     /**
@@ -139,7 +154,7 @@ class SourceModules @Inject constructor(
         track: TrackQuery?,
         skip: Set<String>,
         onUndecodable: (id: String, stream: SourceStream) -> Unit = { _, _ -> },
-    ): Route = walk(_order.value, track, skip, ::isUsable, ::playbackPicks) { id, stream ->
+    ): Route = walk(effectiveOrder(_order.value, skip), track, skip, ::isUsable, ::playbackPicks) { id, stream ->
         // a stream this phone has no decoder for would play in silence: the next provider has it
         DeviceDecoders.canPlay(stream).also { playable ->
             if (!playable) {
@@ -158,6 +173,20 @@ class SourceModules @Inject constructor(
             }
         }
 
+    private fun effectiveOrder(baseOrder: List<String>, skip: Set<String>): List<String> {
+        if (registry.entries.value.isEmpty()) {
+            registry.refresh()
+        }
+        val screenAudioOrder = registry.entries.value
+            .filter { it.adds(ModuleFeature.AudioSource) }
+            .map { it.id }
+        return if (YouTubeId in skip && screenAudioOrder.isNotEmpty()) {
+            (screenAudioOrder + baseOrder).distinct()
+        } else {
+            baseOrder
+        }
+    }
+
     private suspend fun walk(
         order: List<String>,
         track: TrackQuery?,
@@ -166,48 +195,55 @@ class SourceModules @Inject constructor(
         picksFor: (id: String, module: SourceModule) -> Map<String, String>,
         accept: (id: String, stream: SourceStream) -> Boolean,
     ): Route = withContext(Dispatchers.IO) {
-        // the providers worth asking, in order, up to youtube, which needs no asking
         val asked = mutableListOf<String>()
         for (id in order) {
             if (id in skip || !usable(id)) continue
             asked += id
             if (id == YouTubeId) break
         }
-        // every module ahead of youtube is asked at once, so a slow one up front no longer holds up the rest; answers are still taken in order
-        val startedAt = System.currentTimeMillis()
-        val answers = if (track == null) emptyMap() else asked.mapNotNull { id ->
-            val module = module(id) ?: return@mapNotNull null
-            id to resolveScope.async {
+        val triedIds = mutableListOf<String>()
+        val triedNames = mutableListOf<String>()
+        val timeoutMs = moduleTimeoutMs.coerceAtLeast(1L)
+
+        for (id in asked) {
+            if (id == YouTubeId) return@withContext Route.YouTube
+            val module = module(id) ?: continue
+            triedIds += id
+            triedNames += module.info.name
+            if (track == null) continue
+
+            val answer = resolveScope.async {
                 runCatching { module.resolve(track, picksFor(id, module)) }
-                    .onFailure { if (it !is CancellationException) android.util.Log.w(Tag, "$id failed for ${track.title}", it) }
+                    .onFailure {
+                        if (it !is CancellationException) {
+                            android.util.Log.w(Tag, "$id failed for ${track.title}", it)
+                        }
+                    }
                     .getOrNull()
             }
-        }.toMap()
-        try {
-            for (id in asked) {
-                if (id == YouTubeId) return@withContext Route.YouTube
-                val module = module(id) ?: continue
-                val answer = answers[id] ?: continue
-                // timed on the waiting side, so a module stuck in a call that ignores cancelling can't hold the song either
-                val left = ModuleTimeoutMs - (System.currentTimeMillis() - startedAt)
-                val result = withTimeoutOrNull(left.coerceAtLeast(1L)) { answer.await() }
-                if (result == null && answer.isActive) android.util.Log.i(Tag, "$id took longer than ${ModuleTimeoutMs / 1000} s for ${track?.title}, moving on")
-                when (result) {
-                    is ResolveResult.Found -> {
-                        if (!accept(id, result.stream)) continue
-                        android.util.Log.i(Tag, "$id: ${track?.title} -> ${result.stream.matched.title} (${result.stream.qualityLabel})")
-                        return@withContext Route.Module(module, result.stream)
-                    }
-                    is ResolveResult.NotFound -> android.util.Log.i(Tag, "$id: ${track?.title}: ${result.reason}")
-                    is ResolveResult.Unavailable -> android.util.Log.i(Tag, "$id unavailable for ${track?.title}: ${result.reason}")
-                    null -> Unit
-                }
+            val result = try {
+                withTimeoutOrNull(timeoutMs) { answer.await() }
+            } finally {
+                if (answer.isActive) answer.cancel()
             }
-            Route.Exhausted
-        } finally {
-            // the ones further down the order aren't needed once one has the song
-            answers.values.forEach { it.cancel() }
+            if (result == null) {
+                android.util.Log.i(Tag, "$id timed out/failed after ${timeoutMs}ms for ${track.title}, moving on")
+                continue
+            }
+            when (result) {
+                is ResolveResult.Found -> {
+                    if (!accept(id, result.stream)) continue
+                    android.util.Log.i(Tag, "$id: ${track.title} -> ${result.stream.matched.title} (${result.stream.qualityLabel})")
+                    return@withContext Route.Module(module, result.stream)
+                }
+                is ResolveResult.NotFound -> android.util.Log.i(Tag, "$id: ${track.title}: ${result.reason}")
+                is ResolveResult.Unavailable -> android.util.Log.i(Tag, "$id unavailable for ${track.title}: ${result.reason}")
+            }
         }
+        Route.Exhausted(
+            triedModuleIds = triedIds.toList(),
+            triedModuleNames = triedNames.toList(),
+        )
     }
 
     /** every module, whatever it adds; playback only looks at the ones that add audio */
@@ -270,14 +306,13 @@ class SourceModules @Inject constructor(
 
     companion object {
         private const val Tag = "SourceModules"
-        // how long a module may take to find a song before the next provider in the order plays it
-        private const val ModuleTimeoutMs = 12_000L
+        // how long each enabled module may take to find a song before the next module is tried
+        internal const val DefaultModuleTimeoutMs = 6_000L
         // the choice every module names its stream quality with, and the option data saver steps down to
         const val QualityChoice = "quality"
         private const val SaverOption = "high"
         /** youtube music in the provider order: not a module, and needs no account */
         const val YouTubeId = "youtube"
-        // jiosaavn sits right after youtube as automatic fallback unless the user moves it
-        private val KnownOrder = listOf(MonochromeModule.Id, AppleMusicModule.Id, YouTubeId, JioSaavnModule.Id)
+        private val KnownOrder = listOf(MonochromeModule.Id, JioSaavnModule.Id, AppleMusicModule.Id, YouTubeId)
     }
 }

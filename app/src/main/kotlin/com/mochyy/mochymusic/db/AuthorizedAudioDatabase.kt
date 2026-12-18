@@ -263,7 +263,15 @@ class AuthorizedAudioRepository @Inject constructor(
 
     companion object {
         internal const val REMOTE_STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
+
+        internal fun buildMatchCacheKey(
+            songId: String,
+            matchedId: String?,
+            durationSeconds: Int?,
+        ): String = "$songId|${matchedId?.takeIf { it.isNotBlank() } ?: "0"}|d${durationSeconds ?: 0}"
     }
+
+    private val matchedIdsBySongId = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private suspend fun AuthorizedAudioCacheEntity.takeIfFreshAndValid(
         expectedSongId: String,
@@ -273,15 +281,20 @@ class AuthorizedAudioRepository @Inject constructor(
         expectedArtists: List<String>,
         expectedDurationSec: Int?,
     ): AudioSourceResult.AuthorizedStream? {
-        val stream = toAuthorizedStream()
+        val storedMatchedId = matchedIdsBySongId[songId]
+        val stream = toAuthorizedStream().let { base ->
+            if (!storedMatchedId.isNullOrBlank()) base.copy(matchedTrackId = storedMatchedId) else base
+        }
         if (isPollutedOrMismatched(this, expectedSongId, normalizedTitle, normalizedArtist, expectedTitle, expectedArtists, expectedDurationSec)) {
             runCatching { dao.deleteBySongId(songId) }
+            matchedIdsBySongId.remove(songId)
             return null
         }
         if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) return stream
         val ageMs = System.currentTimeMillis() - updatedAt
         if (ageMs > REMOTE_STREAM_CACHE_TTL_MS) {
             runCatching { dao.deleteBySongId(songId) }
+            matchedIdsBySongId.remove(songId)
             return null
         }
         return stream
@@ -327,6 +340,13 @@ class AuthorizedAudioRepository @Inject constructor(
             .filter { it.isNotEmpty() }
             .ifEmpty { listOfNotNull(normalizedArtist.takeIf { it.isNotBlank() }) }
 
+        if (entity.normalizedArtist.isBlank() &&
+            targetArtists.isNotEmpty() &&
+            !com.mochyy.mochymusic.module.TrackMatcher.isChannelOrLabelArtist(targetArtists)
+        ) {
+            return true
+        }
+
         val candTitle = com.mochyy.mochymusic.playback.audio.LocalAudioProvider.normalizeToken(entity.title)
         val candArtists = entity.artist
             .split(",")
@@ -362,7 +382,10 @@ class AuthorizedAudioRepository @Inject constructor(
             expectedArtists = expectedArtists,
             expectedDurationSec = expectedDurationSec,
         )?.let { return it }
-        if (normalizedTitle.isNotBlank() && normalizedArtist.isNotBlank()) {
+        val channelArtist = com.mochyy.mochymusic.module.TrackMatcher.isChannelOrLabelArtist(
+            expectedArtists.ifEmpty { listOfNotNull(normalizedArtist.takeIf { it.isNotBlank() }) }
+        )
+        if (!channelArtist && normalizedTitle.isNotBlank() && normalizedArtist.isNotBlank()) {
             dao.findByNormalizedMetadata(normalizedTitle, normalizedArtist)?.takeIfFreshAndValid(
                 expectedSongId = songId,
                 normalizedTitle = normalizedTitle,
@@ -391,6 +414,9 @@ class AuthorizedAudioRepository @Inject constructor(
             throw IllegalArgumentException("SQL Compliance Violation: Unauthorized YouTube stream URLs are prohibited")
         }
 
+        stream.matchedTrackId?.takeIf { it.isNotBlank() }?.let { matchedId ->
+            matchedIdsBySongId[songId] = matchedId
+        }
         dao.upsertAuthorizedSource(
             AuthorizedAudioCacheEntity(
                 songId = songId,
@@ -418,6 +444,7 @@ class AuthorizedAudioRepository @Inject constructor(
         dao.getDiscoveryTrack(videoId)
 
     suspend fun deleteBySongId(songId: String) {
+        matchedIdsBySongId.remove(songId)
         dao.deleteBySongId(songId)
     }
 }

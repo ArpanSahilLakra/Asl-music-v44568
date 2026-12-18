@@ -171,25 +171,40 @@ internal class WebModule(
 
         report(DiagnosticStep("Find the song", null, "Searching ${info.name}…"))
         val found = matches[key] ?: run {
-            val query = "${track.artists.firstOrNull().orEmpty()} ${TrackMatcher.core(track.title)}".trim()
-            val response = runCatching { host.http(HttpRequest("$base/search?q=${enc(query)}&${paramsFor(tier, atmos)}", headers = headers)) }.getOrElse {
-                report(DiagnosticStep("Find the song", false, "$siteName didn't answer"))
-                markUnreachable("$siteName didn't answer")
-                return ResolveResult.Unavailable("$siteName didn't answer")
+            val queries = TrackMatcher.searchQueries(track)
+                .ifEmpty { listOf(track.title.trim()).filter { it.isNotEmpty() } }
+            var matched: CatalogTrack? = null
+            var lastHttpError: Int? = null
+            var hadOkSearch = false
+            for (query in queries) {
+                val response = runCatching { host.http(HttpRequest("$base/search?q=${enc(query)}&${paramsFor(tier, atmos)}", headers = headers)) }.getOrElse {
+                    report(DiagnosticStep("Find the song", false, "$siteName didn't answer"))
+                    markUnreachable("$siteName didn't answer")
+                    return ResolveResult.Unavailable("$siteName didn't answer")
+                }
+                if (!response.ok) {
+                    lastHttpError = response.code
+                    continue
+                }
+                hadOkSearch = true
+                host.storage.set("unreachable", null)
+                val best = pick(TrackMatcher.ranked(track, tracksIn(response.text, asked)), atmos)
+                if (best != null) {
+                    matched = best
+                    break
+                }
             }
-            if (!response.ok) {
-                report(DiagnosticStep("Find the song", false, "$siteName answered ${response.code}"))
-                return ResolveResult.Unavailable("$siteName answered ${response.code}")
-            }
-            host.storage.set("unreachable", null)
-            val best = pick(TrackMatcher.ranked(track, tracksIn(response.text, asked)), atmos)
-            if (best == null) {
+            if (matched == null) {
+                if (!hadOkSearch && lastHttpError != null) {
+                    report(DiagnosticStep("Find the song", false, "$siteName answered $lastHttpError"))
+                    return ResolveResult.Unavailable("$siteName answered $lastHttpError")
+                }
                 misses[key] = System.currentTimeMillis()
                 report(DiagnosticStep("Find the song", false, "No matching recording of “${track.title}”"))
                 return ResolveResult.NotFound("No matching recording on ${info.name}")
             }
-            matches[key] = best
-            best
+            matches[key] = matched
+            matched
         }
         report(DiagnosticStep("Find the song", true, "${found.title} · ${found.artist}"))
 

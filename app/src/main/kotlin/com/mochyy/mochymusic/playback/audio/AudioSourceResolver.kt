@@ -24,6 +24,7 @@ data class UnavailablePlaybackNotice(
     val reason: String,
     val externalYoutubeMusicUrl: String,
     val localSuggestions: List<LocalAudioSuggestion>,
+    val triedModules: List<String> = emptyList(),
 )
 
 @Singleton
@@ -35,6 +36,9 @@ class AudioSourceResolver @Inject constructor(
     private data class CachedStream(
         val stream: AudioSourceResult.AuthorizedStream,
         val expiresAtMs: Long,
+        val cacheKey: String,
+        val headers: Map<String, String> = emptyMap(),
+        val moduleId: String? = null,
     ) {
         fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
     }
@@ -62,13 +66,122 @@ class AudioSourceResolver @Inject constructor(
         return entry.stream
     }
 
-    private fun cacheStream(songId: String, stream: AudioSourceResult.AuthorizedStream) {
+    internal fun getCachedEntryKey(songId: String): String? {
+        val entry = resolvedCache[songId] ?: return null
+        if (entry.isExpired()) {
+            resolvedCache.remove(songId, entry)
+            return null
+        }
+        return entry.cacheKey
+    }
+
+    internal fun getCachedHeaders(songId: String): Map<String, String> =
+        resolvedCache[songId]?.headers.orEmpty()
+
+    internal fun getCachedModuleId(songId: String): String? =
+        resolvedCache[songId]?.moduleId
+
+    private fun cacheStream(
+        songId: String,
+        stream: AudioSourceResult.AuthorizedStream,
+        headers: Map<String, String> = emptyMap(),
+        moduleId: String? = null,
+    ) {
         val expiresAtMs = if (stream.sourceType == AuthorizedSourceType.LOCAL_DEVICE) {
             Long.MAX_VALUE
         } else {
             System.currentTimeMillis() + REMOTE_STREAM_URL_TTL_MS
         }
-        resolvedCache[songId] = CachedStream(stream = stream, expiresAtMs = expiresAtMs)
+        val cacheKey = AuthorizedAudioRepository.buildMatchCacheKey(
+            songId = songId,
+            matchedId = stream.matchedTrackId,
+            durationSeconds = stream.durationSeconds,
+        )
+        resolvedCache[songId] = CachedStream(
+            stream = stream,
+            expiresAtMs = expiresAtMs,
+            cacheKey = cacheKey,
+            headers = headers,
+            moduleId = moduleId,
+        )
+    }
+
+    suspend fun cacheModuleMatch(
+        songId: String,
+        metadata: MediaMetadata?,
+        module: com.mochyy.mochymusic.module.SourceModule,
+        stream: com.mochyy.mochymusic.module.SourceStream,
+    ) {
+        if (stream.drm != null || stream.format != com.mochyy.mochymusic.module.StreamFormat.Progressive) {
+            return
+        }
+        val durationSec = stream.matched.durationMs?.div(1000L)?.toInt()?.takeIf { it > 0 }
+            ?: metadata?.duration?.takeIf { it > 0 }
+        val mimeType = when (stream.codec?.uppercase()) {
+            "FLAC" -> "audio/flac"
+            "ALAC", "AAC", "HE-AAC" -> "audio/mp4"
+            "MP3" -> "audio/mpeg"
+            "OPUS" -> "audio/ogg"
+            else -> null
+        }
+        val matchedId = stream.matched.id.takeIf { it.isNotBlank() } ?: songId
+        val authorized = AudioSourceResult.AuthorizedStream(
+            uri = stream.url,
+            title = stream.matched.title.ifBlank { metadata?.title.orEmpty() },
+            artist = stream.matched.artist.ifBlank {
+                metadata?.artists?.joinToString(", ") { it.name }.orEmpty()
+            },
+            sourceType = AuthorizedSourceType.LICENSED_CREATIVE_COMMONS,
+            providerLabel = module.info.name,
+            licenseLabel = stream.qualityLabel,
+            mimeType = mimeType,
+            durationSeconds = durationSec,
+            matchedTrackId = matchedId,
+            artworkUrl = metadata?.thumbnailUrl,
+        )
+        cacheStream(
+            songId = songId,
+            stream = authorized,
+            headers = stream.headers,
+            moduleId = module.info.id,
+        )
+        _activeAuthorizedSource.value = authorized
+        _unavailableNotice.value = null
+
+        val lowerUrl = stream.url.lowercase()
+        if (lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://")) {
+            val rawTitleForNorm = metadata?.title?.takeIf { it.isNotBlank() } ?: authorized.title
+            val normTitle = LocalAudioProvider.normalizeToken(rawTitleForNorm)
+            val normArtist = (metadata?.artists?.firstOrNull()?.name ?: authorized.artist)
+                .let { LocalAudioProvider.normalizeToken(it) }
+            runCatching {
+                authorizedAudioRepository?.saveAuthorizedStream(
+                    songId = songId,
+                    normalizedTitle = normTitle,
+                    normalizedArtist = normArtist,
+                    stream = authorized,
+                )
+            }
+        }
+    }
+
+    suspend fun publishUnavailableNotice(
+        metadata: MediaMetadata,
+        triedModules: List<String> = emptyList(),
+    ) {
+        val externalUrl = "https://music.youtube.com/watch?v=${metadata.id}"
+        val suggestions = localAudioProvider.getAvailableLocalSuggestions(limit = 5)
+        _activeAuthorizedSource.value = null
+        _unavailableNotice.value = UnavailablePlaybackNotice(
+            songId = metadata.id,
+            title = metadata.title,
+            artist = metadata.artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
+            thumbnailUrl = metadata.thumbnailUrl,
+            reason = "Audio source unavailable",
+            externalYoutubeMusicUrl = externalUrl,
+            localSuggestions = suggestions,
+            triedModules = triedModules.distinct(),
+        )
     }
 
     /**
@@ -195,15 +308,30 @@ class AudioSourceResolver @Inject constructor(
     override suspend fun resolve(
         metadata: MediaMetadata,
         emitUnavailableUiNotice: Boolean,
+    ): AudioSourceResult = resolve(
+        metadata = metadata,
+        emitUnavailableUiNotice = emitUnavailableUiNotice,
+        includeLicensedProviders = true,
+        excludedProviderIds = emptySet(),
+    )
+
+    suspend fun resolve(
+        metadata: MediaMetadata,
+        emitUnavailableUiNotice: Boolean,
+        includeLicensedProviders: Boolean,
+        excludedProviderIds: Set<String> = emptySet(),
     ): AudioSourceResult {
         val excludedUris = failedStreamUris[metadata.id]?.toSet().orEmpty()
-        getCachedAuthorizedStream(metadata.id)?.let { cached ->
-            if (cached.uri !in excludedUris && isStreamValidForMetadata(cached, metadata)) {
+        resolvedCache[metadata.id]?.takeIf { !it.isExpired() }?.let { cachedEntry ->
+            val cached = cachedEntry.stream
+            val providerExcluded = cachedEntry.moduleId in excludedProviderIds ||
+                cached.providerLabel in excludedProviderIds
+            if (!providerExcluded && cached.uri !in excludedUris && isStreamValidForMetadata(cached, metadata)) {
                 _activeAuthorizedSource.value = cached
                 _unavailableNotice.value = null
                 return cached
             }
-            resolvedCache.remove(metadata.id)
+            resolvedCache.remove(metadata.id, cachedEntry)
             if (!isStreamValidForMetadata(cached, metadata)) {
                 runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
             }
@@ -247,7 +375,10 @@ class AudioSourceResolver @Inject constructor(
         }.getOrNull()
         if (sqlCached != null && isStreamValidForMetadata(sqlCached, metadata)) {
             val isLocalCached = sqlCached.sourceType == AuthorizedSourceType.LOCAL_DEVICE
+            val providerExcluded = sqlCached.providerLabel in excludedProviderIds ||
+                sqlCached.providerLabel.lowercase() in excludedProviderIds
             val verifiedStream = when {
+                providerExcluded -> null
                 sqlCached.uri in excludedUris -> null
                 isLocalCached -> sqlCached
                 else -> {
@@ -264,31 +395,33 @@ class AudioSourceResolver @Inject constructor(
                 _activeAuthorizedSource.value = verifiedStream
                 _unavailableNotice.value = null
                 return verifiedStream
-            } else {
+            } else if (!providerExcluded) {
                 runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
             }
         } else if (sqlCached != null) {
             runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
         }
 
-        // 3. Check independently authorized Creative Commons / public stream provider
-        licensedAudioProvider.resolve(metadata, excludedUris)?.let { licensedStream ->
-            val enriched = licensedStream.copy(
-                matchedTrackId = licensedStream.matchedTrackId ?: metadata.id,
-                artworkUrl = metadata.thumbnailUrl ?: licensedStream.artworkUrl,
-            )
-            cacheStream(metadata.id, enriched)
-            runCatching {
-                authorizedAudioRepository?.saveAuthorizedStream(
-                    songId = metadata.id,
-                    normalizedTitle = normTitle,
-                    normalizedArtist = normArtist,
-                    stream = enriched,
+        // 3. Check independently authorized Creative Commons / public stream provider when requested
+        if (includeLicensedProviders) {
+            licensedAudioProvider.resolve(metadata, excludedUris)?.let { licensedStream ->
+                val enriched = licensedStream.copy(
+                    matchedTrackId = licensedStream.matchedTrackId ?: metadata.id,
+                    artworkUrl = metadata.thumbnailUrl ?: licensedStream.artworkUrl,
                 )
+                cacheStream(metadata.id, enriched)
+                runCatching {
+                    authorizedAudioRepository?.saveAuthorizedStream(
+                        songId = metadata.id,
+                        normalizedTitle = normTitle,
+                        normalizedArtist = normArtist,
+                        stream = enriched,
+                    )
+                }
+                _activeAuthorizedSource.value = enriched
+                _unavailableNotice.value = null
+                return enriched
             }
-            _activeAuthorizedSource.value = enriched
-            _unavailableNotice.value = null
-            return enriched
         }
 
         // 4. No authorized stream exists — never extract YouTube audio

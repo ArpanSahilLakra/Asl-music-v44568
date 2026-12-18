@@ -123,26 +123,41 @@ class MonochromeModule : SourceModule, ServerListModule {
 
         report(DiagnosticStep("Find the song", null, "Searching ${server.name}…"))
         val found = matches[key] ?: run {
-            val query = "${track.artists.firstOrNull().orEmpty()} ${TrackMatcher.core(track.title)}".trim()
-            val response = runCatching { host.http(searchRequest(server, query, SearchLimit)) }.getOrElse {
-                val reason = "${server.name} didn't answer"
-                report(DiagnosticStep("Find the song", false, reason))
-                markDown(server.url, reason)
-                return ResolveResult.Unavailable(reason)
+            val queries = TrackMatcher.searchQueries(track)
+                .ifEmpty { listOf(track.title.trim()).filter { it.isNotEmpty() } }
+            var matchedTrack: CatalogTrack? = null
+            var lastHttpError: Int? = null
+            var hadOkSearch = false
+            for (query in queries) {
+                val response = runCatching { host.http(searchRequest(server, query, SearchLimit)) }.getOrElse {
+                    val reason = "${server.name} didn't answer"
+                    report(DiagnosticStep("Find the song", false, reason))
+                    markDown(server.url, reason)
+                    return ResolveResult.Unavailable(reason)
+                }
+                if (!response.ok) {
+                    lastHttpError = response.code
+                    continue
+                }
+                hadOkSearch = true
+                clearDown(server.url)
+                val best = TrackMatcher.ranked(track, tracksIn(server.kind, response.text)).firstOrNull()
+                if (best != null) {
+                    matchedTrack = best.track
+                    break
+                }
             }
-            if (!response.ok) {
-                report(DiagnosticStep("Find the song", false, "${server.name} answered ${response.code}"))
-                return ResolveResult.Unavailable("${server.name} answered ${response.code}")
-            }
-            clearDown(server.url)
-            val best = TrackMatcher.ranked(track, tracksIn(server.kind, response.text)).firstOrNull()
-            if (best == null) {
+            if (matchedTrack == null) {
+                if (!hadOkSearch && lastHttpError != null) {
+                    report(DiagnosticStep("Find the song", false, "${server.name} answered $lastHttpError"))
+                    return ResolveResult.Unavailable("${server.name} answered $lastHttpError")
+                }
                 misses[key] = System.currentTimeMillis()
                 report(DiagnosticStep("Find the song", false, "No matching recording of “${track.title}”"))
                 return ResolveResult.NotFound("No matching recording on Monochrome")
             }
-            matches[key] = best.track
-            best.track
+            matches[key] = matchedTrack
+            matchedTrack
         }
         report(DiagnosticStep("Find the song", true, "${found.title} · ${found.artist}"))
 

@@ -1,5 +1,6 @@
 package com.mochyy.mochymusic.module
 
+import java.text.Normalizer
 import kotlin.math.abs
 
 /** A song in a service's catalog, as its search returns it. */
@@ -24,11 +25,38 @@ object TrackMatcher {
     private val versionWords = listOf(
         "remix", "live", "acoustic", "instrumental", "karaoke", "sped up", "slowed", "nightcore",
         "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
-        "reprise", "lofi", "lo-fi", "8d", "reverb", "mashup", "tribute", "acapella",
+        "reprise", "lofi", "lo-fi", "lo fi", "8d", "reverb", "mashup", "tribute", "acapella",
         "a cappella", "extended", "dub", "parody", "inst",
     )
     private val versionPatterns = versionWords.map { Regex("""\b${Regex.escape(it)}\b""") }
     private val artistStopWords = setOf("the", "and", "feat", "ft", "featuring", "with", "x", "of")
+
+    private val channelOrLabelKeywords = setOf(
+        "production", "productions", "music", "record", "records", "recording", "recordings",
+        "official", "vevo", "topic", "film", "films", "entertainment", "studio", "studios",
+        "present", "presents", "creation", "creations", "channel", "tv", "media", "digital",
+        "worldwide", "company", "label", "labels", "series", "yrf", "beats", "sound", "sounds",
+        "audio", "video", "videos", "vlogs", "hits", "jukebox", "nagpuri", "sadri", "bhojpuri",
+        "santhali", "khortha", "unknown", "various",
+    )
+    private val tributeArtistMarkers = listOf("tribute", "karaoke", "made famous by", "cover band")
+
+    private val combiningMarksRegex = Regex("""\p{Mn}+""")
+    private val pipeSplitRegex = Regex("""\s*(?:\||//|｜)\s*""")
+    private val topicSuffixRegex = Regex("""(?i)\s*-\s*topic$""")
+    private val trailingEllipsisRegex = Regex("""(?:\.\.\.|…)+$""")
+    private val featBracketRegex = Regex("""(?i)[(\[](?:feat|ft|with|prod)\.?\s[^)\]]*[)\]]""")
+    private val bracketGroupRegex = Regex("""[(\[][^)\]]*[)\]]""")
+    private val bracketNoiseWordRegex = Regex(
+        """(?i)\b(?:remaster(?:ed)?|official|video|audio|lyrics?|lyrical|visuali[sz]er|mv|explicit|clean|hd|4k|8k|uhd|hq|full\s*(?:song|video|audio)|music\s*video|video\s*song|audio\s*song|from|original\s*motion\s*picture|nagpuri|sadri|bhojpuri|hindi|punjabi|new|hit|latest)\b"""
+    )
+    private val trailingDashNoiseRegex = Regex(
+        """(?i)\s[-–]\s.*\b(?:remaster(?:ed)?|official|video|audio|lyrics?|lyrical|visuali[sz]er|mv|full\s*(?:song|video|audio)|hd|4k)\b.*$"""
+    )
+    private val inlineNoisePhraseRegex = Regex(
+        """(?i)\b(?:official\s*(?:music|lyric(?:s|al)?|hd|4k)?\s*(?:video|audio|song)?|full\s*(?:hd\s*)?(?:video|audio|song)|video\s*song|audio\s*song|lyrical\s*video|lyric\s*video|music\s*video|(?:new|latest|super\s*hit|hit)\s*(?:nagpuri|sadri|hindi|bhojpuri|punjabi|haryanvi)?\s*(?:video|song)(?:\s*\d{4})?|ultra\s*hd|4k\s*(?:video|song)?|hd\s*(?:video|song)?|out\s*now)\b"""
+    )
+    private val standaloneTagNoiseRegex = Regex("""(?i)\b(?:hd|hq|4k|8k|uhd|mv)\b""")
 
     private fun exactSourceIdMatches(sourceId: String?, candidateId: String): Boolean {
         val raw = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
@@ -42,7 +70,7 @@ object TrackMatcher {
 
     /**
      * Every acceptable match, best first. Exact source ID or ISRC matches take top priority;
-     * otherwise title, artist, version qualifiers, and duration must all align strongly.
+     * otherwise title, artist (unless channel/label), version qualifiers, and duration must align.
      */
     fun ranked(query: TrackQuery, candidates: List<CatalogTrack>): List<Scored> {
         val isrc = query.isrc?.takeIf { it.isNotBlank() }
@@ -64,43 +92,114 @@ object TrackMatcher {
             )
     }
 
+    fun isChannelOrLabelArtist(artists: List<String>): Boolean {
+        val nonEmpty = artists
+            .map { it.replace(topicSuffixRegex, "").trim() }
+            .filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return false
+        return nonEmpty.all { artist ->
+            val lower = artist.lowercase()
+            if (lower.endsWith("vevo") || lower.contains(" - topic")) return@all true
+            val tokens = words(lower)
+            tokens.isEmpty() || tokens.any { tok ->
+                tok in channelOrLabelKeywords ||
+                    tok.endsWith("production") ||
+                    tok.endsWith("productions") ||
+                    tok.endsWith("records") ||
+                    tok.endsWith("music")
+            }
+        }
+    }
+
+    fun isTruncatedTitle(title: String): Boolean =
+        trailingEllipsisRegex.containsMatchIn(title.trim())
+
+    /**
+     * Builds deduplicated search queries to run against modules:
+     * - Normal artists: `cleanedTitle + firstArtist`, then `cleanedTitle` only.
+     * - Channel/label artists: `cleanedTitle` only first, then `cleanedTitle + firstArtist`.
+     * - Truncated titles (`…` / `...`): also tries dropping a potentially mid-cut trailing token.
+     */
+    fun searchQueries(track: TrackQuery): List<String> {
+        val cleanTitle = core(track.title)
+        if (cleanTitle.isBlank()) return emptyList()
+        val firstArtist = track.artists
+            .firstOrNull()
+            ?.replace(topicSuffixRegex, "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("Unknown Artist", ignoreCase = true) }
+            .orEmpty()
+        val titleWithArtist = "$cleanTitle $firstArtist".trim()
+        val truncatedTrimmed = if (isTruncatedTitle(track.title)) {
+            val parts = cleanTitle.split(' ').filter { it.isNotEmpty() }
+            if (parts.size >= 3) parts.dropLast(1).joinToString(" ") else null
+        } else {
+            null
+        }
+        val channelArtist = isChannelOrLabelArtist(track.artists)
+        val rawList = if (channelArtist) {
+            listOfNotNull(
+                cleanTitle,
+                truncatedTrimmed,
+                titleWithArtist.takeIf { it.isNotBlank() && it != cleanTitle },
+            )
+        } else {
+            listOfNotNull(
+                titleWithArtist.takeIf { it.isNotBlank() },
+                cleanTitle.takeIf { it != titleWithArtist },
+                truncatedTrimmed,
+            )
+        }
+        return rawList.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
     fun score(query: TrackQuery, song: CatalogTrack): Float {
         if (exactSourceIdMatches(query.sourceId, song.id)) return 1f
+        val qIsrc = query.isrc?.takeIf { it.isNotBlank() }
+        if (qIsrc != null && song.isrc.equals(qIsrc, ignoreCase = true)) return 1f
 
-        val qRaw = query.title.lowercase()
-        val sRaw = song.title.lowercase()
+        val qRaw = query.title.lowercase().replace('-', ' ')
+        val sRaw = song.title.lowercase().replace('-', ' ')
         if (versionPatterns.any { it.containsMatchIn(qRaw) != it.containsMatchIn(sRaw) }) {
             return 0f
         }
 
+        val songArtistLower = song.artist.lowercase()
+        val queryArtistsLower = query.artists.joinToString(" ").lowercase()
+        if (tributeArtistMarkers.any { marker -> marker in songArtistLower && marker !in queryArtistsLower }) {
+            return 0f
+        }
+
+        val truncated = isTruncatedTitle(query.title)
         val qTitle = core(query.title)
         val sTitle = core(song.title)
         if (qTitle.isEmpty() || sTitle.isEmpty()) return 0f
-        val title = similarity(qTitle, sTitle)
+
+        val title = titleSimilarity(qTitle, sTitle, queryTruncated = truncated)
         if (title < 0.72f) return 0f
 
         val songArtists = words(song.artist).filterNot { it in artistStopWords }.toSet()
         val cleanQueryArtists = query.artists
             .map { a -> words(a).filterNot { it in artistStopWords } }
             .filter { it.isNotEmpty() }
+        val skipArtistRequirement = cleanQueryArtists.isEmpty() || isChannelOrLabelArtist(query.artists)
 
-        val artist = if (cleanQueryArtists.isEmpty()) {
-            0.5f
+        val artist = if (skipArtistRequirement) {
+            0.75f
         } else {
             if (songArtists.isEmpty()) return 0f
             val primaryWords = cleanQueryArtists.first()
-            val primaryOverlap = primaryWords.count { it in songArtists }.toFloat() / primaryWords.size
-            val bestOverlap = cleanQueryArtists.maxOf { w ->
-                w.count { it in songArtists }.toFloat() / w.size
-            }
+            val primaryOverlap = artistOverlap(primaryWords, songArtists)
+            val bestOverlap = cleanQueryArtists.maxOf { w -> artistOverlap(w, songArtists) }
             if (primaryOverlap < 0.5f && bestOverlap < 0.67f) return 0f
             maxOf(primaryOverlap, bestOverlap)
         }
-        if (artist < 0.5f) return 0f
+        if (!skipArtistRequirement && artist < 0.5f) return 0f
 
         val wantMs = query.durationMs
         val haveMs = song.durationMs
-        val duration = if (wantMs != null && wantMs > 0L && haveMs != null && haveMs > 0L) {
+        val hasDuration = wantMs != null && wantMs > 0L && haveMs != null && haveMs > 0L
+        val duration = if (hasDuration) {
             val diff = abs(wantMs - haveMs) / 1000f
             if (diff > 12f) return 0f
             when {
@@ -111,27 +210,214 @@ object TrackMatcher {
             0.5f
         }
 
+        if (skipArtistRequirement) {
+            val minTitleForChannel = if (hasDuration) 0.78f else 0.85f
+            if (title < minTitleForChannel) return 0f
+            return (0.75f * title + 0.25f * duration).coerceIn(0f, 1f)
+        }
+
         return (0.5f * title + 0.35f * artist + 0.15f * duration).coerceIn(0f, 1f)
     }
 
     /** the title without what sources hang on it */
     fun core(title: String): String {
-        var t = title.lowercase()
-        t = t.replace(Regex("""[(\[](?:feat|ft|with|prod)\.?\s[^)\]]*[)\]]"""), " ")
-        t = t.replace(Regex("""\s[-–]\s.*\b(?:remaster(?:ed)?|official|video|audio|lyrics?|visuali[sz]er|mv)\b.*$"""), " ")
-        t = t.replace(Regex("""[(\[][^)\]]*\b(?:remaster(?:ed)?|official|video|audio|lyrics?|visuali[sz]er|mv|explicit|clean)\b[^)\]]*[)\]]"""), " ")
+        var t = foldUnicode(title).lowercase()
+        t = t.replace(trailingEllipsisRegex, "")
+        // Keep the primary segment before YouTube metadata pipes/slashes
+        val segments = t.split(pipeSplitRegex)
+        t = segments.firstOrNull { it.isNotBlank() } ?: t
+        t = t.replace(featBracketRegex, " ")
+        t = t.replace(trailingDashNoiseRegex, " ")
+        // Strip bracketed noise only if it doesn't carry a version qualifier (remix/live/acoustic...)
+        t = bracketGroupRegex.replace(t) { match ->
+            val inside = match.value
+            val hasVersion = versionPatterns.any { it.containsMatchIn(inside.replace('-', ' ')) }
+            if (!hasVersion && bracketNoiseWordRegex.containsMatchIn(inside)) " " else inside
+        }
         t = t.replace(Regex("""\b(?:feat|ft)\.?\s.*$"""), " ")
+        t = t.replace(inlineNoisePhraseRegex, " ")
+        t = t.replace(standaloneTagNoiseRegex, " ")
         return words(t).joinToString(" ")
     }
+
+    private fun artistOverlap(queryWords: List<String>, songArtists: Set<String>): Float {
+        if (queryWords.isEmpty() || songArtists.isEmpty()) return 0f
+        var matched = 0f
+        for (qw in queryWords) {
+            when {
+                qw in songArtists -> matched += 1f
+                songArtists.any { sw -> tokenSimilarity(qw, sw) >= 0.9f } -> matched += 0.92f
+            }
+        }
+        return (matched / queryWords.size).coerceIn(0f, 1f)
+    }
+
+    private fun titleSimilarity(a: String, b: String, queryTruncated: Boolean = false): Float {
+        if (a == b) return 1f
+        val wa = a.split(' ').filter { it.isNotEmpty() }
+        val wb = b.split(' ').filter { it.isNotEmpty() }
+        if (wa.isEmpty() || wb.isEmpty()) return 0f
+
+        val setA = wa.distinct()
+        val setB = wb.distinct()
+
+        // Ordered prefix + truncated last-word match for truncated YouTube titles ("KHOJO NA MOI GUIYA GUIY...")
+        if (queryTruncated) {
+            val prefixScore = truncatedPrefixSimilarity(wa, wb)
+            if (prefixScore >= 0.78f) return prefixScore
+        }
+
+        // Exact + transliteration-aware symmetric word coverage
+        var scoreA = 0f
+        for (tokA in setA) {
+            val best = setB.maxOf { tokB -> tokenSimilarity(tokA, tokB) }
+            scoreA += if (best >= 0.85f) best else 0f
+        }
+        var scoreB = 0f
+        for (tokB in setB) {
+            val best = setA.maxOf { tokA -> tokenSimilarity(tokA, tokB) }
+            scoreB += if (best >= 0.85f) best else 0f
+        }
+        val symCoverage = (scoreA / setA.size + scoreB / setB.size) / 2f
+        val unionApprox = (setA.size + setB.size - minOf(scoreA, scoreB)).coerceAtLeast(1f)
+        val fuzzyJaccard = minOf(scoreA, scoreB) / unionApprox
+        var bestScore = maxOf(fuzzyJaccard, symCoverage * 0.94f)
+
+        // Compound split/joined match ("khojo na" vs "khojona")
+        val joinedA = transliterationVariants(wa.joinToString(""))
+        val joinedB = transliterationVariants(wb.joinToString(""))
+        if (joinedA.any { it.length >= 6 && it in joinedB }) {
+            bestScore = maxOf(bestScore, 0.95f)
+        }
+        return bestScore.coerceIn(0f, 1f)
+    }
+
+    private fun truncatedPrefixSimilarity(queryTokens: List<String>, candidateTokens: List<String>): Float {
+        if (queryTokens.isEmpty() || candidateTokens.isEmpty()) return 0f
+        val allExceptLast = queryTokens.dropLast(1)
+        val lastQuery = queryTokens.last()
+
+        // Case 1: query cut mid-word on a repeated/matching token ("khojo na moi guiya guiy..." vs "khojo na moi guiya")
+        if (allExceptLast.isNotEmpty() && lastQuery.length >= 3) {
+            val lastMatchesEarlierOrCand = candidateTokens.any { c -> tokenStartsWithPrefix(c, lastQuery) }
+            if (lastMatchesEarlierOrCand && allExceptLast.size <= candidateTokens.size) {
+                var prefixHits = 0f
+                for (i in allExceptLast.indices) {
+                    val sim = tokenSimilarity(allExceptLast[i], candidateTokens[i])
+                    if (sim < 0.85f) return 0f
+                    prefixHits += sim
+                }
+                val dedupCandCount = candidateTokens.distinct().size
+                val dedupQueryPrefixCount = (allExceptLast + candidateTokens.firstOrNull { c ->
+                    tokenStartsWithPrefix(c, lastQuery)
+                }).filterNotNull().distinct().size
+                if (dedupQueryPrefixCount >= dedupCandCount - 1) {
+                    return (0.90f * (prefixHits / allExceptLast.size)).coerceIn(0f, 0.95f)
+                }
+            }
+        }
+
+        // Case 2: query tokens match leading prefix of candidate tokens in order
+        if (queryTokens.size <= candidateTokens.size && queryTokens.size >= 2) {
+            var hits = 0f
+            for (i in queryTokens.indices) {
+                val qt = queryTokens[i]
+                val ct = candidateTokens[i]
+                val sim = if (i == queryTokens.lastIndex && qt.length >= 3 && tokenStartsWithPrefix(ct, qt)) {
+                    0.92f
+                } else {
+                    tokenSimilarity(qt, ct)
+                }
+                if (sim < 0.85f) return 0f
+                hits += sim
+            }
+            val ratio = queryTokens.size.toFloat() / candidateTokens.size.toFloat()
+            if (ratio >= 0.5f) {
+                return ((hits / queryTokens.size) * (0.82f + 0.14f * ratio)).coerceIn(0f, 0.96f)
+            }
+        }
+        return 0f
+    }
+
+    private fun tokenStartsWithPrefix(candidate: String, prefix: String): Boolean {
+        if (candidate.startsWith(prefix)) return true
+        val candVariants = transliterationVariants(candidate)
+        val prefVariants = transliterationVariants(prefix)
+        return candVariants.any { cv -> prefVariants.any { pv -> pv.isNotEmpty() && cv.startsWith(pv) } }
+    }
+
+    internal fun tokenSimilarity(a: String, b: String): Float {
+        if (a == b) return 1f
+        val va = transliterationVariants(a)
+        val vb = transliterationVariants(b)
+        if (va.any { it.isNotEmpty() && it in vb }) {
+            return if (minOf(a.length, b.length) >= 3) 0.95f else 0.90f
+        }
+        // Trailing nasal 'n' variation common in Sadri/Nagpuri/Hindi ("guiyan" vs "guiya")
+        if (a.length >= 4 && b.length >= 4) {
+            val na = a.removeSuffix("n")
+            val nb = b.removeSuffix("n")
+            if (na == nb || transliterationVariants(na).any { it.isNotEmpty() && it in transliterationVariants(nb) }) {
+                return 0.92f
+            }
+        }
+        return 0f
+    }
+
+    private fun transliterationVariants(raw: String): Set<String> {
+        val clean = foldUnicode(raw).lowercase().filter { it.isLetterOrDigit() }
+        if (clean.isEmpty()) return emptySet()
+        val direct = transliterateNormalized(clean)
+        val collapsed = transliterateNormalized(collapseRepeats(clean))
+        return if (direct == collapsed) setOf(direct) else setOf(direct, collapsed)
+    }
+
+    internal fun transliterationKey(raw: String): String {
+        val clean = foldUnicode(raw).lowercase().filter { it.isLetterOrDigit() }
+        if (clean.isEmpty()) return ""
+        return transliterateNormalized(clean)
+    }
+
+    private fun transliterateNormalized(clean: String): String {
+        var s = clean
+        s = s.replace("chh", "ch")
+        s = s.replace("ph", "f")
+        s = s.replace("bh", "b")
+        s = s.replace("gh", "g")
+        s = s.replace("kh", "k")
+        s = s.replace("dh", "d")
+        s = s.replace("th", "t")
+        s = s.replace("jh", "j")
+        s = s.replace("sh", "s")
+        s = s.replace("gw", "gu")
+        s = s.replace('z', 'j')
+        s = s.replace('v', 'w')
+        s = s.replace("aa", "a")
+        s = s.replace("ee", "i").replace("ii", "i")
+        s = s.replace("oo", "u").replace("uu", "u")
+        s = s.replace("ae", "e").replace("ai", "e").replace("ay", "e").replace("ey", "e").replace("ei", "e")
+        s = s.replace("au", "o").replace("aw", "o").replace("ow", "o")
+        s = s.replace("oy", "oi")
+        return collapseRepeats(s)
+    }
+
+    private fun collapseRepeats(s: String): String {
+        val sb = StringBuilder(s.length)
+        var prev: Char? = null
+        for (ch in s) {
+            if (ch != prev) {
+                sb.append(ch)
+                prev = ch
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun foldUnicode(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFKD).replace(combiningMarksRegex, "")
 
     private fun words(text: String): List<String> =
         text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() && it != "the" && it != "and" }
 
-    private fun similarity(a: String, b: String): Float {
-        if (a == b) return 1f
-        val wa = a.split(' ').filter { it.isNotEmpty() }.toSet()
-        val wb = b.split(' ').filter { it.isNotEmpty() }.toSet()
-        if (wa.isEmpty() || wb.isEmpty()) return 0f
-        return (wa intersect wb).size.toFloat() / (wa union wb).size
-    }
+    private fun similarity(a: String, b: String): Float = titleSimilarity(a, b, queryTruncated = false)
 }

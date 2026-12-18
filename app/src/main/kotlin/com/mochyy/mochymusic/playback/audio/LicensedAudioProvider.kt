@@ -216,11 +216,14 @@ class LicensedAudioProvider @Inject constructor(
 
             if (targetTitle.isEmpty()) return@withContext null
 
-            val primaryArtist = rawArtists.firstOrNull().orEmpty()
-            val queries = listOfNotNull(
-                "$coreTitle $primaryArtist".trim().takeIf { it.isNotBlank() },
-                coreTitle.trim().takeIf { it.isNotBlank() && it != "$coreTitle $primaryArtist".trim() },
-            )
+            val queries = com.mochyy.mochymusic.module.TrackMatcher.searchQueries(
+                com.mochyy.mochymusic.module.TrackQuery(
+                    title = metadata.title,
+                    artists = rawArtists,
+                    album = metadata.album?.title,
+                    durationMs = metadata.duration.takeIf { it > 0 }?.times(1000L),
+                )
+            ).ifEmpty { listOf(coreTitle.trim()).filter { it.isNotBlank() } }
             val targetDurationSec = metadata.duration.takeIf { it > 0 }
 
             // 1. Try JioSaavn Catalog API (Full-length AAC 320/160kbps streams)

@@ -209,11 +209,15 @@ class LocalAudioProvider @Inject constructor(
 
     internal companion object {
         private val TOPIC_SUFFIX_REGEX = Regex("""(?i)\s*-\s*topic$""")
+        private val TRAILING_ELLIPSIS_REGEX = Regex("""(?:\.\.\.|…)+$""")
         private val SOUNDTRACK_PARENS_REGEX = Regex(
             """(?i)[\(\[\{]\s*(?:from|original\s+motion\s+picture|full\s+(?:song|video|audio)|feat\.?|ft\.?)[^\)\]\}]*[\)\]\}]"""
         )
         private val NOISE_PARENS_REGEX = Regex(
-            """(?i)[\(\[\{][^\)\]\}]*\b(official\s*(music\s*)?(video|audio|lyric\s*video)?|lyrics?|lyrical|hd|4k|8k|remastered|visualizer|audio|video\s*song|full\s*video)\b[^\)\]\}]*[\)\]\}]"""
+            """(?i)[\(\[\{][^\)\]\}]*\b(official\s*(music\s*)?(video|audio|lyric\s*video)?|lyrics?|lyrical|hd|4k|8k|remastered|visualizer|audio|video\s*song|full\s*video|full\s*song|nagpuri|sadri|bhojpuri|hindi|punjabi|new|hit|latest)\b[^\)\]\}]*[\)\]\}]"""
+        )
+        private val INLINE_NOISE_REGEX = Regex(
+            """(?i)\b(?:official\s*(?:music|lyric(?:s|al)?|hd|4k)?\s*(?:video|audio|song)?|full\s*(?:hd\s*)?(?:video|audio|song)|video\s*song|audio\s*song|lyrical\s*video|lyric\s*video|music\s*video|(?:new|latest|super\s*hit|hit)\s*(?:nagpuri|sadri|hindi|bhojpuri|punjabi|haryanvi)?\s*(?:video|song)(?:\s*\d{4})?|ultra\s*hd|4k\s*(?:video|song)?|hd\s*(?:video|song)?|out\s*now)\b"""
         )
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
@@ -235,11 +239,14 @@ class LocalAudioProvider @Inject constructor(
         fun cleanCoreTitle(raw: String): String {
             val beforePipe = raw
                 .substringBefore(" | ")
+                .substringBefore("｜")
                 .substringBefore(" // ")
                 .substringBefore(" - Full ")
+                .replace(TRAILING_ELLIPSIS_REGEX, "")
             return beforePipe
                 .replace(SOUNDTRACK_PARENS_REGEX, " ")
                 .replace(NOISE_PARENS_REGEX, " ")
+                .replace(INLINE_NOISE_REGEX, " ")
                 .replace(MULTI_SPACE_REGEX, " ")
                 .trim()
                 .ifBlank { raw.trim() }
@@ -249,6 +256,7 @@ class LocalAudioProvider @Inject constructor(
             return cleanCoreTitle(raw)
                 .replace(TOPIC_SUFFIX_REGEX, " ")
                 .replace(NOISE_PARENS_REGEX, " ")
+                .replace(INLINE_NOISE_REGEX, " ")
                 .replace(NON_ALNUM_REGEX, " ")
                 .replace(MULTI_SPACE_REGEX, " ")
                 .trim()
@@ -270,6 +278,27 @@ class LocalAudioProvider @Inject constructor(
             val versionTarget = rawTargetTitle?.takeIf { it.isNotBlank() } ?: targetTitle
             val versionCandidate = rawCandidateTitle?.takeIf { it.isNotBlank() } ?: candidateTitle
             if (hasVersionMismatch(versionTarget, versionCandidate)) return 0
+
+            if (targetDurationSec != null && candidateDurationSec != null && targetDurationSec > 0 && candidateDurationSec > 0) {
+                if (abs(targetDurationSec - candidateDurationSec) > 12) return 0
+            }
+
+            // Try TrackMatcher first when channel/label artists, truncation, or transliteration apply
+            val matcherQuery = com.mochyy.mochymusic.module.TrackQuery(
+                title = versionTarget,
+                artists = targetArtists,
+                durationMs = targetDurationSec?.toLong()?.times(1000L),
+            )
+            val matcherCandidate = com.mochyy.mochymusic.module.CatalogTrack(
+                id = "local_eval",
+                title = versionCandidate,
+                artist = candidateArtists.joinToString(", "),
+                durationMs = candidateDurationSec?.toLong()?.times(1000L),
+            )
+            val matcherScore = com.mochyy.mochymusic.module.TrackMatcher.score(matcherQuery, matcherCandidate)
+            if (matcherScore >= 0.75f) {
+                return (matcherScore * 100f).toInt().coerceIn(75, 100)
+            }
 
             val targetWords = targetTitle.split(" ").filter { it.isNotEmpty() }.let { words ->
                 words.filter { it.length >= 2 }.ifEmpty { words }
@@ -298,8 +327,10 @@ class LocalAudioProvider @Inject constructor(
             val cleanCandArtists = candidateArtists.filter {
                 it.isNotEmpty() && it != "unknown artist" && it != "various artists"
             }
+            val skipArtistForChannel = cleanTargetArtists.isEmpty() ||
+                com.mochyy.mochymusic.module.TrackMatcher.isChannelOrLabelArtist(cleanTargetArtists)
 
-            val artistScore = if (cleanTargetArtists.isEmpty()) {
+            val artistScore = if (skipArtistForChannel) {
                 15
             } else {
                 if (cleanCandArtists.isEmpty()) return 0

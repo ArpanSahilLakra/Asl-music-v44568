@@ -212,11 +212,31 @@ class ModuleRegistry @Inject constructor(
 
     // the order modules are listed and asked in: what was dragged on the modules page, else the provider order the songs already use
     private fun savedOrder(): List<String> =
-        (prefs.getString(ModuleOrderKey, null) ?: prefs.getString("provider_order", null)).orEmpty().split(',').filter { it.isNotBlank() }
+        (prefs.getString(ModuleOrderKey, null) ?: prefs.getString("provider_order", null))
+            ?.split(',')
+            ?.filter { it.isNotBlank() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(MonochromeModule.Id, JioSaavnModule.Id, AppleMusicModule.Id)
 
     /** a new order for the modules listed; the ones it leaves out keep their places after them */
     fun setOrder(ids: List<String>) {
         prefs.edit { putString(ModuleOrderKey, (ids + savedOrder()).distinct().joinToString(",")) }
+        refresh()
+    }
+
+    internal fun setModulesForTesting(
+        testModules: List<Pair<MochyModule, ModuleOrigin>>,
+        attachHost: Boolean = true,
+    ) {
+        synchronized(this) {
+            if (attachHost) {
+                testModules.forEach { (module, _) ->
+                    module.attach(hostFor(module))
+                    handValues(module)
+                }
+            }
+            loaded = testModules
+        }
         refresh()
     }
 

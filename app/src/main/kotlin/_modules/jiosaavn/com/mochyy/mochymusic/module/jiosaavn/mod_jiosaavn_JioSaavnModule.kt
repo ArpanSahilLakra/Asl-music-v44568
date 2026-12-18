@@ -107,13 +107,12 @@ class JioSaavnModule : SourceModule {
 
         report(DiagnosticStep("Find the song", null, "Searching JioSaavn…"))
         val song = matches[key] ?: run {
-            val primaryArtist = normalizedTrack.artists.firstOrNull().orEmpty()
-            val primaryQuery = "${TrackMatcher.core(normalizedTrack.title)} $primaryArtist".trim()
-            val queries = listOfNotNull(
-                primaryQuery.takeIf { it.isNotBlank() },
-                TrackMatcher.core(normalizedTrack.title).takeIf { it.isNotBlank() && it != primaryQuery },
-            )
+            val queries = (TrackMatcher.searchQueries(normalizedTrack) + TrackMatcher.searchQueries(track))
+                .distinct()
+                .ifEmpty { listOf(TrackMatcher.core(track.title).ifBlank { track.title.trim() }).filter { it.isNotEmpty() } }
             var matchedSong: SaavnSong? = null
+            var lastHttpError: Int? = null
+            var hadOkSearch = false
             for (query in queries) {
                 val response = runCatching { host.http(HttpRequest(searchUrl(query, 10), headers = headers)) }.getOrElse {
                     report(DiagnosticStep("Find the song", false, "JioSaavn didn't answer"))
@@ -121,18 +120,23 @@ class JioSaavnModule : SourceModule {
                     return ResolveResult.Unavailable("JioSaavn didn't answer")
                 }
                 if (!response.ok) {
-                    report(DiagnosticStep("Find the song", false, "JioSaavn answered ${response.code}"))
-                    return ResolveResult.Unavailable("JioSaavn answered ${response.code}")
+                    lastHttpError = response.code
+                    continue
                 }
+                hadOkSearch = true
                 host.storage.set("unreachable", null)
                 val songs = songsIn(response.text)
-                matchedSong = TrackMatcher.ranked(normalizedTrack, songs.map { it.catalog }).firstOrNull()
+                matchedSong = TrackMatcher.ranked(track, songs.map { it.catalog }).firstOrNull()
                     ?.let { scored -> songs.first { it.catalog === scored.track } }
-                    ?: TrackMatcher.ranked(track, songs.map { it.catalog }).firstOrNull()
+                    ?: TrackMatcher.ranked(normalizedTrack, songs.map { it.catalog }).firstOrNull()
                         ?.let { scored -> songs.first { it.catalog === scored.track } }
                 if (matchedSong != null) break
             }
             if (matchedSong == null) {
+                if (!hadOkSearch && lastHttpError != null) {
+                    report(DiagnosticStep("Find the song", false, "JioSaavn answered $lastHttpError"))
+                    return ResolveResult.Unavailable("JioSaavn answered $lastHttpError")
+                }
                 misses[key] = System.currentTimeMillis()
                 report(DiagnosticStep("Find the song", false, "No matching recording of “${track.title}”"))
                 return ResolveResult.NotFound("No matching recording on JioSaavn")

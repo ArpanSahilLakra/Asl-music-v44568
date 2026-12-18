@@ -293,11 +293,25 @@ class AppleMusicModule : SourceModule {
                 if (songs.isNotEmpty()) return songs.map { TrackMatcher.Scored(it, 1f) }
             }
         }
-        val term = "${TrackMatcher.core(track.title)} ${track.artists.firstOrNull().orEmpty()}".trim()
-        val search = api("/v1/catalog/$region/search?term=${enc(term)}&types=songs&limit=15")
-        if (!search.ok) throw IOException("Apple Music search answered ${search.code}")
-        val songs = songsIn(parse(search).jsonObject["results"]?.jsonObject?.get("songs")?.jsonObject?.get("data") as? JsonArray)
-        return TrackMatcher.ranked(track, songs)
+        val queries = TrackMatcher.searchQueries(track)
+            .ifEmpty { listOf(track.title.trim()).filter { it.isNotEmpty() } }
+        var lastErrorCode: Int? = null
+        var hadOkSearch = false
+        for (term in queries) {
+            val search = api("/v1/catalog/$region/search?term=${enc(term)}&types=songs&limit=15")
+            if (!search.ok) {
+                lastErrorCode = search.code
+                continue
+            }
+            hadOkSearch = true
+            val songs = songsIn(parse(search).jsonObject["results"]?.jsonObject?.get("songs")?.jsonObject?.get("data") as? JsonArray)
+            val ranked = TrackMatcher.ranked(track, songs)
+            if (ranked.isNotEmpty()) return ranked
+        }
+        if (!hadOkSearch && lastErrorCode != null) {
+            throw IOException("Apple Music search answered $lastErrorCode")
+        }
+        return emptyList()
     }
 
     private fun songsIn(data: JsonArray?): List<CatalogTrack> = data.orEmpty().mapNotNull { element ->
