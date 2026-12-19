@@ -41,6 +41,54 @@ object TrackMatcher {
     )
     private val tributeArtistMarkers = listOf("tribute", "karaoke", "made famous by", "cover band")
 
+    // Karaoke/cover uploaders credited as the "artist" by catalogue metadata
+    // (e.g. ytmusicapi: title "Stephen Sanchez - Until I Found You", artist "Sing King").
+    // They are not the recording artist, so they must not gate artist matching.
+    private val renditionProviderMarkers = listOf(
+        "sing king", "karaoke", "tribute", "made famous by", "cover band",
+        "backing track", "instrumental version", "piano karaoke",
+    )
+
+    fun isRenditionProviderArtist(artist: String): Boolean {
+        val lower = artist.lowercase()
+        return renditionProviderMarkers.any { it in lower }
+    }
+
+    /**
+     * Catalogue rows often embed the real artist in the title ("Artist - Title")
+     * while the artist field holds the uploader/channel. Split that out so search
+     * and scoring use the real title/artist. Only splits on " - " when the left
+     * side is a plausible artist (1-5 words, no version qualifier) and the right
+     * side is non-empty; otherwise returns the query unchanged.
+     */
+    fun normalizeQuery(query: TrackQuery): TrackQuery {
+        val dash = Regex("""\s+[-–—]\s+""").find(query.title) ?: return stripRenditionArtists(query)
+        val left = query.title.substring(0, dash.range.first).trim()
+        val right = query.title.substring(dash.range.last + 1).trim()
+        val leftWords = words(left)
+        val looksLikeArtist = leftWords.size in 1..5 && right.isNotEmpty() &&
+            versionPatterns.none { it.containsMatchIn(left.lowercase()) }
+        if (!looksLikeArtist) return stripRenditionArtists(query)
+        val realArtists = query.artists.filterNot { isRenditionProviderArtist(it) }
+        // Only trust the embedded artist when the credited artist is a rendition
+        // provider / channel, or already overlaps the embedded name. Otherwise
+        // "Title - Subtitle" style titles would lose their first half.
+        val credited = realArtists.joinToString(" ").lowercase()
+        val overlaps = leftWords.any { it.length > 2 && it in credited }
+        if (realArtists.isNotEmpty() && !overlaps && !isChannelOrLabelArtist(query.artists)) {
+            return stripRenditionArtists(query)
+        }
+        return query.copy(
+            title = right,
+            artists = (listOf(left) + realArtists).distinctBy { it.lowercase() },
+        )
+    }
+
+    private fun stripRenditionArtists(query: TrackQuery): TrackQuery {
+        val real = query.artists.filterNot { isRenditionProviderArtist(it) }
+        return if (real.size == query.artists.size) query else query.copy(artists = real)
+    }
+
     private val combiningMarksRegex = Regex("""\p{Mn}+""")
     private val pipeSplitRegex = Regex("""\s*(?:\||//|｜)\s*""")
     private val topicSuffixRegex = Regex("""(?i)\s*-\s*topic$""")
@@ -120,7 +168,8 @@ object TrackMatcher {
      * - Channel/label artists: `cleanedTitle` only first, then `cleanedTitle + firstArtist`.
      * - Truncated titles (`…` / `...`): also tries dropping a potentially mid-cut trailing token.
      */
-    fun searchQueries(track: TrackQuery): List<String> {
+    fun searchQueries(rawTrack: TrackQuery): List<String> {
+        val track = normalizeQuery(rawTrack)
         val cleanTitle = core(track.title)
         if (cleanTitle.isBlank()) return emptyList()
         val firstArtist = track.artists
@@ -153,14 +202,36 @@ object TrackMatcher {
         return rawList.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
-    fun score(query: TrackQuery, song: CatalogTrack): Float {
+    fun score(rawQuery: TrackQuery, song: CatalogTrack): Float {
+        val query = normalizeQuery(rawQuery)
         if (exactSourceIdMatches(query.sourceId, song.id)) return 1f
         val qIsrc = query.isrc?.takeIf { it.isNotBlank() }
         if (qIsrc != null && song.isrc.equals(qIsrc, ignoreCase = true)) return 1f
 
         val qRaw = query.title.lowercase().replace('-', ' ')
         val sRaw = song.title.lowercase().replace('-', ' ')
-        if (versionPatterns.any { it.containsMatchIn(qRaw) != it.containsMatchIn(sRaw) }) {
+        // A rendition (karaoke/instrumental/cover) catalogue row may fall back to
+        // the original recording — that is the song the user searched for — but an
+        // original must never silently resolve to a rendition.
+        val renditionFallbackWords = setOf("karaoke", "instrumental", "cover", "tribute", "inst")
+        val queryIsRendition = renditionFallbackWords.any { w ->
+            Regex("""\b${Regex.escape(w)}\b""").containsMatchIn(qRaw)
+        } || rawQuery.artists.any { isRenditionProviderArtist(it) }
+        val fallbackPatterns = (renditionFallbackWords + "version").map {
+            Regex("""\b${Regex.escape(it)}\b""")
+        }
+        if (versionPatterns.any { pattern ->
+                val inQuery = pattern.containsMatchIn(qRaw)
+                val inSong = pattern.containsMatchIn(sRaw)
+                when {
+                    inQuery == inSong -> false
+                    // rendition -> original fallback, only for rendition qualifiers
+                    inQuery && !inSong && queryIsRendition &&
+                        fallbackPatterns.any { it.pattern == pattern.pattern } -> false
+                    else -> true
+                }
+            }
+        ) {
             return 0f
         }
 
