@@ -24,7 +24,7 @@ object TrackMatcher {
 
     private val versionWords = listOf(
         "remix", "live", "acoustic", "instrumental", "karaoke", "sped up", "slowed", "nightcore",
-        "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
+        "demo", "cover", "edit", "mix", "unplugged", "orchestral", "piano",
         "reprise", "lofi", "lo-fi", "lo fi", "8d", "reverb", "mashup", "tribute", "acapella",
         "a cappella", "extended", "dub", "parody", "inst",
     )
@@ -105,6 +105,13 @@ object TrackMatcher {
         """(?i)\b(?:official\s*(?:music|lyric(?:s|al)?|hd|4k)?\s*(?:video|audio|song)?|full\s*(?:hd\s*)?(?:video|audio|song)|video\s*song|audio\s*song|lyrical\s*video|lyric\s*video|music\s*video|(?:new|latest|super\s*hit|hit)\s*(?:nagpuri|sadri|hindi|bhojpuri|punjabi|haryanvi)?\s*(?:video|song)(?:\s*\d{4})?|ultra\s*hd|4k\s*(?:video|song)?|hd\s*(?:video|song)?|out\s*now)\b"""
     )
     private val standaloneTagNoiseRegex = Regex("""(?i)\b(?:hd|hq|4k|8k|uhd|mv)\b""")
+    private val artistTitleDashRegex = Regex("""\s[-–—]\s""")
+    private val nonSongRightPrefixes = listOf(
+        "from ", "feat ", "feat.", "ft ", "ft.", "with ", "prod ", "prod.", "official", "full ",
+        "lyric", "video", "audio", "remaster", "remix", "live", "acoustic", "instrumental",
+        "karaoke", "slowed", "sped up", "reverb", "version", "radio edit", "extended", "edit",
+        "mix", "part ", "pt ", "pt.", "vol ", "vol.", "theme", "soundtrack", "ost",
+    )
 
     private fun exactSourceIdMatches(sourceId: String?, candidateId: String): Boolean {
         val raw = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
@@ -163,7 +170,36 @@ object TrackMatcher {
         trailingEllipsisRegex.containsMatchIn(title.trim())
 
     /**
+     * Splits YouTube-style `"Artist - Song Title"` titles into `(artistPrefix, songPart)` while
+     * leaving qualifier suffixes such as `"Song - Live"` or `"Song - From Movie"` intact.
+     */
+    internal fun splitArtistTitle(rawTitle: String): Pair<String, String>? {
+        val base = foldUnicode(rawTitle)
+            .split(pipeSplitRegex)
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?: return null
+        val match = artistTitleDashRegex.find(base) ?: return null
+        val left = base.substring(0, match.range.first).trim()
+        val right = base.substring(match.range.last + 1).trim()
+        if (left.isEmpty() || right.isEmpty()) return null
+        val leftWords = words(left)
+        if (leftWords.isEmpty() || leftWords.size > 4) return null
+        val leftLower = left.lowercase()
+        if (versionPatterns.any { it.containsMatchIn(leftLower) } ||
+            bracketNoiseWordRegex.containsMatchIn(leftLower)
+        ) {
+            return null
+        }
+        val rightLower = right.lowercase()
+        if (rightLower.count { it.isLetter() } < 2) return null
+        if (nonSongRightPrefixes.any { rightLower.startsWith(it) }) return null
+        return left to right
+    }
+
+    /**
      * Builds deduplicated search queries to run against modules:
+     * - `"Artist - Title"` YouTube titles: prioritizes the parsed song title (+ artist/prefix).
      * - Normal artists: `cleanedTitle + firstArtist`, then `cleanedTitle` only.
      * - Channel/label artists: `cleanedTitle` only first, then `cleanedTitle + firstArtist`.
      * - Truncated titles (`…` / `...`): also tries dropping a potentially mid-cut trailing token.
@@ -178,28 +214,40 @@ object TrackMatcher {
             ?.trim()
             ?.takeIf { it.isNotEmpty() && !it.equals("Unknown Artist", ignoreCase = true) }
             .orEmpty()
+        val channelArtist = isChannelOrLabelArtist(track.artists)
+        val split = splitArtistTitle(track.title)
+        val cleanSplitPrefix = split?.first?.let { words(it).joinToString(" ") }.orEmpty()
+        val cleanSplitTitle = split?.second?.let { core(it) }.orEmpty()
         val titleWithArtist = "$cleanTitle $firstArtist".trim()
         val truncatedTrimmed = if (isTruncatedTitle(track.title)) {
-            val parts = cleanTitle.split(' ').filter { it.isNotEmpty() }
+            val baseForTrim = cleanSplitTitle.ifBlank { cleanTitle }
+            val parts = baseForTrim.split(' ').filter { it.isNotEmpty() }
             if (parts.size >= 3) parts.dropLast(1).joinToString(" ") else null
         } else {
             null
         }
-        val channelArtist = isChannelOrLabelArtist(track.artists)
-        val rawList = if (channelArtist) {
-            listOfNotNull(
-                cleanTitle,
-                truncatedTrimmed,
-                titleWithArtist.takeIf { it.isNotBlank() && it != cleanTitle },
-            )
-        } else {
-            listOfNotNull(
-                titleWithArtist.takeIf { it.isNotBlank() },
-                cleanTitle.takeIf { it != titleWithArtist },
-                truncatedTrimmed,
-            )
+        val rawList = buildList {
+            if (cleanSplitTitle.isNotBlank() && cleanSplitTitle != cleanTitle) {
+                if (firstArtist.isNotBlank() && !channelArtist) {
+                    add("$cleanSplitTitle $firstArtist".trim())
+                } else if (cleanSplitPrefix.isNotBlank()) {
+                    add("$cleanSplitTitle $cleanSplitPrefix".trim())
+                }
+                add(cleanSplitTitle)
+            }
+            if (channelArtist) {
+                add(cleanTitle)
+                truncatedTrimmed?.let(::add)
+                if (titleWithArtist.isNotBlank() && titleWithArtist != cleanTitle) {
+                    add(titleWithArtist)
+                }
+            } else {
+                if (titleWithArtist.isNotBlank()) add(titleWithArtist)
+                if (cleanTitle != titleWithArtist) add(cleanTitle)
+                truncatedTrimmed?.let(::add)
+            }
         }
-        return rawList.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return rawList.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
     }
 
     fun score(rawQuery: TrackQuery, song: CatalogTrack): Float {
@@ -236,8 +284,8 @@ object TrackMatcher {
         }
 
         val songArtistLower = song.artist.lowercase()
-        val queryArtistsLower = query.artists.joinToString(" ").lowercase()
-        if (tributeArtistMarkers.any { marker -> marker in songArtistLower && marker !in queryArtistsLower }) {
+        val queryContextLower = "${query.title} ${query.artists.joinToString(" ")}".lowercase()
+        if (tributeArtistMarkers.any { marker -> marker in songArtistLower && marker !in queryContextLower }) {
             return 0f
         }
 
@@ -246,26 +294,51 @@ object TrackMatcher {
         val sTitle = core(song.title)
         if (qTitle.isEmpty() || sTitle.isEmpty()) return 0f
 
-        val title = titleSimilarity(qTitle, sTitle, queryTruncated = truncated)
-        if (title < 0.72f) return 0f
-
         val songArtists = words(song.artist).filterNot { it in artistStopWords }.toSet()
         val cleanQueryArtists = query.artists
             .map { a -> words(a).filterNot { it in artistStopWords } }
             .filter { it.isNotEmpty() }
-        val skipArtistRequirement = cleanQueryArtists.isEmpty() || isChannelOrLabelArtist(query.artists)
+        val split = splitArtistTitle(query.title)
+        val splitPrefixWords = split?.first
+            ?.let { words(it).filterNot { w -> w in artistStopWords } }
+            ?.takeIf { it.isNotEmpty() }
+        val splitRightTitle = split?.second?.let(::core)?.takeIf { it.isNotEmpty() }
+        val sTitleWords = words(sTitle).toSet()
 
-        val artist = if (skipArtistRequirement) {
-            0.75f
+        val queryArtistOverlap = if (cleanQueryArtists.isEmpty() || songArtists.isEmpty()) {
+            0f
         } else {
-            if (songArtists.isEmpty()) return 0f
-            val primaryWords = cleanQueryArtists.first()
-            val primaryOverlap = artistOverlap(primaryWords, songArtists)
+            val primaryOverlap = artistOverlap(cleanQueryArtists.first(), songArtists)
             val bestOverlap = cleanQueryArtists.maxOf { w -> artistOverlap(w, songArtists) }
-            if (primaryOverlap < 0.5f && bestOverlap < 0.67f) return 0f
-            maxOf(primaryOverlap, bestOverlap)
+            if (primaryOverlap >= 0.5f || bestOverlap >= 0.67f) maxOf(primaryOverlap, bestOverlap) else 0f
         }
-        if (!skipArtistRequirement && artist < 0.5f) return 0f
+        val prefixArtistOverlap = if (splitPrefixWords == null || songArtists.isEmpty()) {
+            0f
+        } else {
+            artistOverlap(splitPrefixWords, songArtists)
+        }
+        val prefixInSongTitle = splitPrefixWords != null &&
+            splitPrefixWords.all { pw -> pw in sTitleWords || sTitleWords.any { sw -> tokenSimilarity(pw, sw) >= 0.9f } }
+
+        val fullTitleSim = titleSimilarity(qTitle, sTitle, queryTruncated = truncated)
+        val useSplitRight = splitRightTitle != null &&
+            splitRightTitle != qTitle &&
+            (queryArtistOverlap >= 0.5f || prefixArtistOverlap >= 0.67f || prefixInSongTitle)
+        val title = if (useSplitRight) {
+            maxOf(fullTitleSim, titleSimilarity(splitRightTitle, sTitle, queryTruncated = truncated))
+        } else {
+            fullTitleSim
+        }
+        if (title < 0.72f) return 0f
+
+        val skipArtistRequirement = cleanQueryArtists.isEmpty() || isChannelOrLabelArtist(query.artists)
+        val artist = when {
+            queryArtistOverlap >= 0.5f -> queryArtistOverlap
+            skipArtistRequirement && prefixArtistOverlap >= 0.67f -> prefixArtistOverlap
+            skipArtistRequirement -> 0.75f
+            split != null && prefixArtistOverlap >= 0.67f && title >= 0.85f && query.title.contains(split.first, ignoreCase = true) -> prefixArtistOverlap
+            else -> return 0f
+        }
 
         val wantMs = query.durationMs
         val haveMs = song.durationMs
@@ -281,7 +354,7 @@ object TrackMatcher {
             0.5f
         }
 
-        if (skipArtistRequirement) {
+        if (skipArtistRequirement && prefixArtistOverlap < 0.67f) {
             val minTitleForChannel = if (hasDuration) 0.78f else 0.85f
             if (title < minTitleForChannel) return 0f
             return (0.75f * title + 0.25f * duration).coerceIn(0f, 1f)

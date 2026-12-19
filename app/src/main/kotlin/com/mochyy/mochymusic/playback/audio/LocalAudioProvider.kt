@@ -223,7 +223,7 @@ class LocalAudioProvider @Inject constructor(
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
         private val VERSION_QUALIFIERS = listOf(
             "remix", "live", "acoustic", "instrumental", "karaoke", "sped up", "slowed", "nightcore",
-            "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
+            "demo", "cover", "edit", "mix", "unplugged", "orchestral", "piano",
             "reprise", "lofi", "lo-fi", "lo fi", "8d", "reverb", "mashup", "tribute",
             "acapella", "a cappella", "extended", "dub", "parody", "inst",
         )

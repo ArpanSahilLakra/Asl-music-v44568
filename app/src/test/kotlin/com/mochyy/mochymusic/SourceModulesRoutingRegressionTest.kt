@@ -142,6 +142,105 @@ class SourceModulesRoutingRegressionTest {
     }
 
     @Test
+    fun karaokeAndArtistTitleFormat_matchesExactRecordingsAndRejectsCrossVersionMismatches() {
+        val karaokeQuery = TrackQuery(
+            title = "Stephen Sanchez - Until I Found You (Karaoke Version)",
+            artists = listOf("Sing King"),
+            durationMs = 185_000L,
+        )
+        val karaokeSearchQueries = TrackMatcher.searchQueries(karaokeQuery)
+        assertTrue(
+            "Expected parsed song title + artist first in searchQueries: $karaokeSearchQueries",
+            karaokeSearchQueries.firstOrNull()?.equals("until i found you karaoke version sing king", ignoreCase = true) == true,
+        )
+        assertTrue(
+            "Expected parsed song title only in searchQueries: $karaokeSearchQueries",
+            karaokeSearchQueries.any { it.equals("until i found you karaoke version", ignoreCase = true) },
+        )
+
+        val validKaraokeMatches = listOf(
+            CatalogTrack("sk_exact", "Until I Found You (Karaoke Version)", "Sing King", durationMs = 185_000L),
+            CatalogTrack("sk_karaoke_artist", "Until I Found You (Karaoke Version)", "Sing King Karaoke", durationMs = 184_000L),
+            CatalogTrack("sk_no_version_word", "Until I Found You (Karaoke)", "Sing King Karaoke", durationMs = 186_000L),
+            CatalogTrack(
+                "sk_orig_perf",
+                "Until I Found You (Originally Performed by Stephen Sanchez) [Karaoke Version]",
+                "Sing King Karaoke",
+                durationMs = 184_000L,
+            ),
+        )
+        for (cand in validKaraokeMatches) {
+            val s = TrackMatcher.score(karaokeQuery, cand)
+            assertTrue("Expected karaoke query to match ${cand.id} (${cand.title} / ${cand.artist}), got score=$s", s >= 0.75f)
+        }
+
+        // Must never substitute the non-karaoke studio recording or unrelated artist
+        val invalidForKaraoke = listOf(
+            CatalogTrack("orig_studio", "Until I Found You", "Stephen Sanchez", durationMs = 178_000L),
+            CatalogTrack("missing_karaoke_tag", "Until I Found You", "Sing King", durationMs = 185_000L),
+            CatalogTrack("wrong_artist_karaoke", "Until I Found You (Karaoke Version)", "Random Singer", durationMs = 185_000L),
+        )
+        assertTrue(
+            "Karaoke query must reject non-karaoke and wrong-artist tracks",
+            TrackMatcher.ranked(karaokeQuery, invalidForKaraoke).isEmpty(),
+        )
+
+        // Reverse direction: original query must strictly reject karaoke tracks
+        val originalQuery = TrackQuery(
+            title = "Until I Found You",
+            artists = listOf("Stephen Sanchez"),
+            durationMs = 178_000L,
+        )
+        val invalidForOriginal = listOf(
+            CatalogTrack("k1", "Until I Found You (Karaoke Version)", "Sing King Karaoke", durationMs = 178_000L),
+            CatalogTrack("k2", "Until I Found You", "Sing King Karaoke", durationMs = 178_000L),
+            CatalogTrack("k3", "Until I Found You (Karaoke)", "Stephen Sanchez", durationMs = 178_000L),
+        )
+        assertTrue(
+            "Original query must reject karaoke recordings",
+            TrackMatcher.ranked(originalQuery, invalidForOriginal).isEmpty(),
+        )
+
+        // Normal "Artist - Title" video with VEVO channel artist matches real studio recording
+        val vevoQuery = TrackQuery(
+            title = "Stephen Sanchez - Until I Found You (Official Video)",
+            artists = listOf("StephenSanchezVEVO"),
+            durationMs = 178_000L,
+        )
+        val studioTrack = CatalogTrack("studio_ok", "Until I Found You", "Stephen Sanchez", durationMs = 177_000L)
+        assertTrue(
+            "Expected Artist - Title VEVO query to match studio recording",
+            TrackMatcher.score(vevoQuery, studioTrack) >= 0.90f,
+        )
+        assertEquals(
+            0,
+            LocalAudioProvider.scoreCandidate(
+                targetTitle = LocalAudioProvider.normalizeToken("Until I Found You"),
+                targetArtists = listOf(LocalAudioProvider.normalizeToken("Stephen Sanchez")),
+                targetDurationSec = 178,
+                candidateTitle = LocalAudioProvider.normalizeToken("Until I Found You (Karaoke Version)"),
+                candidateArtists = listOf(LocalAudioProvider.normalizeToken("Sing King Karaoke")),
+                candidateDurationSec = 178,
+                rawTargetTitle = "Until I Found You",
+                rawCandidateTitle = "Until I Found You (Karaoke Version)",
+            ),
+        )
+        assertTrue(
+            "LocalAudioProvider should allow (Karaoke Version) to match (Karaoke) when both are karaoke",
+            LocalAudioProvider.scoreCandidate(
+                targetTitle = LocalAudioProvider.normalizeToken("Until I Found You (Karaoke Version)"),
+                targetArtists = listOf(LocalAudioProvider.normalizeToken("Sing King")),
+                targetDurationSec = 185,
+                candidateTitle = LocalAudioProvider.normalizeToken("Until I Found You (Karaoke)"),
+                candidateArtists = listOf(LocalAudioProvider.normalizeToken("Sing King Karaoke")),
+                candidateDurationSec = 185,
+                rawTargetTitle = "Until I Found You (Karaoke Version)",
+                rawCandidateTitle = "Until I Found You (Karaoke)",
+            ) >= 75,
+        )
+    }
+
+    @Test
     fun modulesMultiQuery_searchesCleanedTitleOnlyWhenTitlePlusArtistHasNoResults() = runBlocking {
         val track = TrackQuery(
             title = "KHOJO NA MOI GUIYA GUIY…",

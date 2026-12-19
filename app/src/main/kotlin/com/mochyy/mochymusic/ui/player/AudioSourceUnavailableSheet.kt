@@ -137,7 +137,7 @@ fun AudioSourceUnavailableDialog() {
                             text = currentNotice.title,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (currentNotice.artist.isNotBlank()) {
