@@ -230,10 +230,26 @@ class LocalAudioProvider @Inject constructor(
         private val VERSION_PATTERNS = VERSION_QUALIFIERS.map { Regex("""\b${Regex.escape(it)}\b""") }
         private val ARTIST_STOP_WORDS = setOf("the", "and", "feat", "ft", "featuring", "with", "x", "of")
 
-        fun hasVersionMismatch(targetTitle: String, candidateTitle: String): Boolean {
+        fun hasVersionMismatch(
+            targetTitle: String,
+            candidateTitle: String,
+            allowRenditionFallback: Boolean = false,
+        ): Boolean {
             val q = targetTitle.lowercase().replace('-', ' ')
             val c = candidateTitle.lowercase().replace('-', ' ')
-            return VERSION_PATTERNS.any { it.containsMatchIn(q) != it.containsMatchIn(c) }
+            // Karaoke/instrumental/cover catalogue rows may fall back to the
+            // original recording; the reverse stays a mismatch.
+            val fallback = setOf("karaoke", "instrumental", "cover", "tribute", "inst", "version")
+            return VERSION_QUALIFIERS.any { word ->
+                val pattern = Regex("""\b${Regex.escape(word)}\b""")
+                val inTarget = pattern.containsMatchIn(q)
+                val inCandidate = pattern.containsMatchIn(c)
+                when {
+                    inTarget == inCandidate -> false
+                    inTarget && !inCandidate && allowRenditionFallback && word in fallback -> false
+                    else -> true
+                }
+            }
         }
 
         fun cleanCoreTitle(raw: String): String {
@@ -277,7 +293,11 @@ class LocalAudioProvider @Inject constructor(
 
             val versionTarget = rawTargetTitle?.takeIf { it.isNotBlank() } ?: targetTitle
             val versionCandidate = rawCandidateTitle?.takeIf { it.isNotBlank() } ?: candidateTitle
-            if (hasVersionMismatch(versionTarget, versionCandidate)) return 0
+            val renditionFallback = targetArtists.any {
+                com.mochyy.mochymusic.module.TrackMatcher.isRenditionProviderArtist(it)
+            } || Regex("""\b(karaoke|instrumental|cover|tribute)\b""")
+                .containsMatchIn(versionTarget.lowercase())
+            if (hasVersionMismatch(versionTarget, versionCandidate, renditionFallback)) return 0
 
             if (targetDurationSec != null && candidateDurationSec != null && targetDurationSec > 0 && candidateDurationSec > 0) {
                 if (abs(targetDurationSec - candidateDurationSec) > 12) return 0
