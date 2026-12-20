@@ -210,17 +210,12 @@ object YTPlayerUtils {
         // a music video plays its song's studio upload when there is one, without the video's skits and sound effects
         preferStudio: Boolean = false,
     ): Result<PlaybackData> {
-        // Strict compliance: ytmusicapi is a metadata and catalogue integration, not an authorized
-        // audio-streaming provider. YouTube audio extraction is disabled; playback must resolve
-        // exclusively through AudioSourceResolver (LocalAudioProvider / LicensedAudioProvider).
-        Timber.tag(TAG).i("YouTube audio extraction is disabled for $videoId; use AudioSourceResolver.")
-        return Result.failure(
-            com.mochyy.mochymusic.playback.custom.NoProviderException("Audio source unavailable"),
-        )
+        val cm = connectivityManager
+            ?: return Result.failure(IllegalArgumentException("connectivityManager is required"))
+        return playerResponseForPlaybackInternal(videoId, playlistId, audioQuality, cm, preferStudio)
     }
 
-    @Suppress("unused")
-    private suspend fun legacyPlayerResponseForPlaybackDisabled(
+    private suspend fun playerResponseForPlaybackInternal(
         videoId: String,
         playlistId: String? = null,
         audioQuality: AudioQuality,
