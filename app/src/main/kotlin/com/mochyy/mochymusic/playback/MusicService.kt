@@ -6547,8 +6547,7 @@ class MusicService :
         }
         var triedModuleNames: List<String> = emptyList()
         if (trackQuery != null) {
-            val skip = recentSkip + com.mochyy.mochymusic.modules.SourceModules.YouTubeId
-            when (val route = sourceModules.route(trackQuery, skip)) {
+            when (val route = sourceModules.route(trackQuery, recentSkip)) {
                 is com.mochyy.mochymusic.modules.SourceModules.Route.Module -> {
                     audioSourceResolver.cacheModuleMatch(mediaId, metadata, route.module, route.stream)
                     return moduleStream(mediaId, route.module, route.stream)
@@ -6556,7 +6555,7 @@ class MusicService :
                 is com.mochyy.mochymusic.modules.SourceModules.Route.Exhausted -> {
                     triedModuleNames = route.triedModuleNames
                 }
-                com.mochyy.mochymusic.modules.SourceModules.Route.YouTube -> Unit
+                com.mochyy.mochymusic.modules.SourceModules.Route.YouTube -> return youTubeRoute(mediaId)
             }
         }
 
@@ -6670,7 +6669,7 @@ class MusicService :
 
     /** null hands the song to YouTube, which is all YouTube needs */
     private fun youTubeRoute(mediaId: String): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
-        throw com.mochyy.mochymusic.playback.custom.NoProviderException("Audio source unavailable")
+        return null
     }
 
     private fun moduleStream(
