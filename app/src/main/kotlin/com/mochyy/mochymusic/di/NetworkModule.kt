@@ -23,6 +23,9 @@ object NetworkModule {
 
     private const val TAG = "NetworkModule"
 
+    /** Attach this tag to an OkHttp [okhttp3.Request] to opt out of [SingleTransientRetryInterceptor]. */
+    object SkipTransientRetry
+
     @Provides
     @Singleton
     fun provideNetworkConnectivityObserver(@ApplicationContext context: Context): NetworkConnectivityObserver {
@@ -64,11 +67,14 @@ object NetworkModule {
 
     /**
      * Retries idempotent GET/HEAD requests once on transient IO or 502/503/504 gateway errors.
-     * Never retries canceled calls, non-idempotent POST/PUT/DELETE, or 4xx client responses.
+     * Never retries canceled calls, tagged opt-out calls, non-idempotent POST/PUT/DELETE, or 4xx client responses.
      */
     private class SingleTransientRetryInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
+            if (request.tag(SkipTransientRetry::class.java) != null) {
+                return chain.proceed(request)
+            }
             val isIdempotent = request.method.equals("GET", ignoreCase = true) ||
                 request.method.equals("HEAD", ignoreCase = true)
 

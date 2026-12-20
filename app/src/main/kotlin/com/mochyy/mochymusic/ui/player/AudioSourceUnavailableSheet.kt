@@ -153,7 +153,7 @@ fun AudioSourceUnavailableDialog() {
                 }
 
                 Text(
-                    text = "ytmusicapi provides catalogue metadata, artwork, and lyrics only. No authorized audio source matched this recording.",
+                    text = "This song isn't available on your connected audio sources. ytmusicapi provides metadata, artwork, and lyrics only. You can open it in YouTube Music or play a local audio file from your device.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -37,6 +37,7 @@ class SearchCache @Inject constructor() {
         val suggestions: List<String>,
         val items: List<YTItem>,
         val isFromLink: Boolean,
+        val rankedSuggestions: List<RankedSuggestion> = emptyList(),
     )
 
     private data class TimedValue<V>(

@@ -299,11 +299,8 @@ class LocalAudioProvider @Inject constructor(
                 .containsMatchIn(versionTarget.lowercase())
             if (hasVersionMismatch(versionTarget, versionCandidate, renditionFallback)) return 0
 
-            if (targetDurationSec != null && candidateDurationSec != null && targetDurationSec > 0 && candidateDurationSec > 0) {
-                if (abs(targetDurationSec - candidateDurationSec) > 12) return 0
-            }
-
-            // Try TrackMatcher first when channel/label artists, truncation, or transliteration apply
+            // Try TrackMatcher first (handles channel/label artists, truncation, transliteration,
+            // and relaxed duration for channel/label tracks with strong title match).
             val matcherQuery = com.mochyy.mochymusic.module.TrackQuery(
                 title = versionTarget,
                 artists = targetArtists,
@@ -318,6 +315,10 @@ class LocalAudioProvider @Inject constructor(
             val matcherScore = com.mochyy.mochymusic.module.TrackMatcher.score(matcherQuery, matcherCandidate)
             if (matcherScore >= 0.75f) {
                 return (matcherScore * 100f).toInt().coerceIn(75, 100)
+            }
+
+            if (targetDurationSec != null && candidateDurationSec != null && targetDurationSec > 0 && candidateDurationSec > 0) {
+                if (abs(targetDurationSec - candidateDurationSec) > 12) return 0
             }
 
             val targetWords = targetTitle.split(" ").filter { it.isNotEmpty() }.let { words ->

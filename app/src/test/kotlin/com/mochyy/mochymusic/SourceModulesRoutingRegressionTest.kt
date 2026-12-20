@@ -131,7 +131,7 @@ class SourceModulesRoutingRegressionTest {
             CatalogTrack(id = "inst", title = "Khojo Na Moi Guiya Instrumental", artist = "Pritam Kumar", durationMs = 240_000L),
             CatalogTrack(id = "cover", title = "Khojo Na Moi Guiya Cover", artist = "Acoustic Singer", durationMs = 240_000L),
             CatalogTrack(id = "tribute", title = "Khojo Na Moi Guiya", artist = "Tribute Ensemble", durationMs = 240_000L),
-            CatalogTrack(id = "wrong_dur", title = "Khojo Na Moi Guiya", artist = "Pritam Kumar", durationMs = 180_000L),
+            CatalogTrack(id = "wrong_dur", title = "Khojo Na Moi Guiya", artist = "Pritam Kumar", durationMs = 90_000L),
             CatalogTrack(id = "wrong_song", title = "Totally Different Song", artist = "MORNINGSTAR PRODUCTION", durationMs = 240_000L),
         )
         val ranked = TrackMatcher.ranked(channelQuery, rejected)

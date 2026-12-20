@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.innertube.YouTube
+import com.music.innertube.models.SearchSuggestions
 import com.music.innertube.models.YTItem
 import com.music.innertube.models.filterExplicit
 import com.music.innertube.models.filterVideoSongs
@@ -15,6 +16,8 @@ import com.mochyy.mochymusic.ai.AiKeyStore
 import com.mochyy.mochymusic.ai.UnifiedAiClient
 import com.mochyy.mochymusic.api.ytmusic.DiscoveryResult
 import com.mochyy.mochymusic.api.ytmusic.YtMusicBackendClient
+import com.mochyy.mochymusic.api.ytmusic.YtSearchResponseDto
+import com.mochyy.mochymusic.api.ytmusic.raceBackendWithFallback
 import com.mochyy.mochymusic.constants.AiSmartPicksEnabledKey
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
@@ -26,9 +29,12 @@ import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -39,7 +45,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 import java.util.Locale
 import javax.inject.Inject
 
@@ -61,6 +69,18 @@ constructor(
     private val retryTrigger = MutableStateFlow(0)
     private val _viewState = MutableStateFlow(SearchSuggestionViewState())
     val viewState = _viewState.asStateFlow()
+
+    // Testable seams (unused in production)
+    internal var innerTubeSuggestionsFetcher: suspend (String) -> Result<SearchSuggestions> =
+        { YouTube.searchSuggestions(it) }
+    internal var fastApiSearchFetcher: suspend (String) -> DiscoveryResult<YtSearchResponseDto> =
+        { ytMusicBackendClient.search(it, limit = 6) }
+    internal var backendAvailableProvider: () -> Boolean =
+        { ytMusicBackendClient.isBackendAvailable() }
+    internal var historyLookup: suspend (String) -> List<SearchHistory> =
+        { q -> database.searchHistory(q).first().take(8) }
+    internal var affinitiesLoader: suspend () -> List<ListeningAffinity> =
+        { loadListeningAffinities() }
 
     fun retry() {
         retryTrigger.value += 1
@@ -161,60 +181,58 @@ constructor(
         }
     }
 
-    private fun onlineSuggestionsFlow(
+    internal fun onlineSuggestionsFlow(
         trimmedQuery: String,
         bypassCache: Boolean,
         smartSuggestionsEnabled: Boolean,
-    ) = flow {
-        val parsedUrl = YouTubeUrlParser.parse(trimmedQuery)
-        val matchingHistory = runCatching {
-            database.searchHistory(trimmedQuery).first().take(8)
-        }.getOrDefault(emptyList())
+    ): Flow<SearchSuggestionViewState> = flow {
+        var matchingHistory: List<SearchHistory> = emptyList()
+        try {
+            val parsedUrl = YouTubeUrlParser.parse(trimmedQuery)
+            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+            val cacheKey = "$trimmedQuery|$hideExplicit|$hideVideoSongs"
 
-        val listeningAffinities = if (parsedUrl == null && smartSuggestionsEnabled) {
-            loadListeningAffinities()
-        } else {
-            emptyList()
-        }
-
-        val instantRanked = if (parsedUrl == null) {
-            withContext(Dispatchers.Default) {
-                searchCache.mergeAndRankSuggestions(
-                    typedQuery = trimmedQuery,
-                    remoteSuggestions = emptyList(),
-                    historyEntries = matchingHistory,
-                    listeningAffinities = listeningAffinities,
-                )
+            // Serve from LRU cache immediately BEFORE any Room queries or debounce
+            if (!bypassCache && (parsedUrl != null || trimmedQuery.length >= MIN_QUERY_LENGTH)) {
+                searchCache.getSuggestions(cacheKey)?.let { cached ->
+                    val ranked = cached.rankedSuggestions.ifEmpty {
+                        withContext(Dispatchers.Default) {
+                            searchCache.mergeAndRankSuggestions(
+                                typedQuery = trimmedQuery,
+                                remoteSuggestions = cached.suggestions,
+                                historyEntries = emptyList(),
+                                listeningAffinities = emptyList(),
+                            )
+                        }
+                    }
+                    emit(
+                        SearchSuggestionViewState(
+                            history = emptyList(),
+                            rankedSuggestions = ranked,
+                            suggestions = cached.suggestions,
+                            items = cached.items,
+                            isFromLink = cached.isFromLink,
+                            isLoading = false,
+                            error = null,
+                        ),
+                    )
+                    return@flow
+                }
             }
-        } else {
-            emptyList()
-        }
 
-        // Ignore queries shorter than 2 characters for network requests (unless a valid URL)
-        if (parsedUrl == null && trimmedQuery.length < MIN_QUERY_LENGTH) {
-            emit(
-                SearchSuggestionViewState(
-                    history = matchingHistory,
-                    rankedSuggestions = instantRanked,
-                    isLoading = false,
-                    isQueryTooShort = true,
-                    error = null,
-                ),
-            )
-            return@flow
-        }
-
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val cacheKey = "$trimmedQuery|$hideExplicit|$hideVideoSongs"
-
-        // Serve from LRU cache immediately when available
-        if (!bypassCache) {
-            searchCache.getSuggestions(cacheKey)?.let { cached ->
-                val merged = withContext(Dispatchers.Default) {
+            // Ignore queries shorter than 2 characters for network requests (unless a valid URL)
+            if (parsedUrl == null && trimmedQuery.length < MIN_QUERY_LENGTH) {
+                matchingHistory = runCatching { historyLookup(trimmedQuery) }.getOrDefault(emptyList())
+                val listeningAffinities = if (smartSuggestionsEnabled) {
+                    runCatching { affinitiesLoader() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val instantRanked = withContext(Dispatchers.Default) {
                     searchCache.mergeAndRankSuggestions(
                         typedQuery = trimmedQuery,
-                        remoteSuggestions = cached.suggestions,
+                        remoteSuggestions = emptyList(),
                         historyEntries = matchingHistory,
                         listeningAffinities = listeningAffinities,
                     )
@@ -222,119 +240,169 @@ constructor(
                 emit(
                     SearchSuggestionViewState(
                         history = matchingHistory,
-                        rankedSuggestions = merged,
-                        suggestions = cached.suggestions,
-                        items = cached.items,
-                        isFromLink = cached.isFromLink,
+                        rankedSuggestions = instantRanked,
                         isLoading = false,
+                        isQueryTooShort = true,
                         error = null,
                     ),
                 )
                 return@flow
             }
-        }
 
-        // Immediately display instant local ranked matches (history + taste) while fetching remote suggestions
-        emit(
-            SearchSuggestionViewState(
-                history = matchingHistory,
-                rankedSuggestions = instantRanked,
-                isLoading = true,
-                error = null,
-            ),
-        )
-
-        // Single ~300 ms debounce before firing network calls; cancelled automatically by flatMapLatest
-        if (parsedUrl == null && !bypassCache) {
-            delay(SEARCH_DEBOUNCE_MS)
-        }
-
-        val parsedItem = if (parsedUrl != null) fetchParsedUrlItem(parsedUrl) else null
-
-        var hadNetworkError = false
-        val fastApiResult = if (parsedUrl == null) {
-            ytMusicBackendClient.search(trimmedQuery, limit = 6)
-        } else {
-            null
-        }
-        val fastApiSearch = (fastApiResult as? DiscoveryResult.Success)?.data
-
-        var innerTubeResult: com.music.innertube.models.SearchSuggestions? = null
-        if (parsedUrl == null && fastApiSearch == null) {
-            val ytResult = YouTube.searchSuggestions(trimmedQuery)
-            innerTubeResult = ytResult.getOrNull()
-            if (ytResult.isFailure) {
-                hadNetworkError = true
-            }
-        }
-
-        // Optional BYOK AI autocomplete ONLY for vague mood/era queries when user enabled AI & has own key
-        val aiCompletions = if (parsedUrl == null && smartSuggestionsEnabled && isVagueMoodQuery(trimmedQuery)) {
-            maybeFetchByokQueryCompletions(trimmedQuery)
-        } else {
-            emptyList()
-        }
-
-        // Parse, filter, and locally rank merged results off the main thread
-        val (filteredSuggestions, filteredItems, ranked) = withContext(Dispatchers.Default) {
-            val suggestionQueries = (fastApiSearch?.suggestions?.takeIf { it.isNotEmpty() }
-                ?: innerTubeResult?.queries.orEmpty()).distinct()
-            val recommendedItems: List<YTItem> = if (fastApiSearch != null) {
-                fastApiSearch.items.take(4).map { it.toSongItem() } +
-                    fastApiSearch.albums.take(2).map { it.toAlbumItem() } +
-                    fastApiSearch.artists.take(2).map { it.toArtistItem() }
-            } else {
-                innerTubeResult?.recommendedItems.orEmpty()
+            // Single ~300 ms debounce BEFORE emitting isLoading, querying Room, or firing network calls;
+            // cancelled automatically by flatMapLatest when the user keeps typing.
+            if (parsedUrl == null && !bypassCache) {
+                delay(SEARCH_DEBOUNCE_MS)
             }
 
-            val items = listOfNotNull(parsedItem) +
-                recommendedItems
-                    .distinctBy { it.id }
-                    .filter { it.id != parsedItem?.id }
-                    .filterExplicit(hideExplicit)
-                    .filterVideoSongs(hideVideoSongs)
-
-            val merged = searchCache.mergeAndRankSuggestions(
-                typedQuery = trimmedQuery,
-                remoteSuggestions = suggestionQueries,
-                historyEntries = matchingHistory,
-                listeningAffinities = listeningAffinities,
-                aiCompletions = aiCompletions,
+            // Only show loading shimmer once the debounce has elapsed and a real fetch is starting.
+            emit(
+                SearchSuggestionViewState(
+                    history = emptyList(),
+                    rankedSuggestions = emptyList(),
+                    isLoading = true,
+                    error = null,
+                ),
             )
 
-            Triple(suggestionQueries, items, merged)
-        }
+            // Fetch local history/affinities concurrently with the FastAPI/InnerTube race.
+            val (historyLoaded, affinitiesLoaded, parsedItem, fastApiSearch, innerTubeResult, hadNetworkError) =
+                supervisorScope {
+                    val historyDeferred = async(Dispatchers.IO) {
+                        runCatching { historyLookup(trimmedQuery) }.getOrDefault(emptyList())
+                    }
+                    val affinitiesDeferred = async(Dispatchers.IO) {
+                        if (parsedUrl == null && smartSuggestionsEnabled) {
+                            runCatching { affinitiesLoader() }.getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                    }
 
-        val noRemoteResults = filteredSuggestions.isEmpty() && filteredItems.isEmpty() && aiCompletions.isEmpty()
-        if (!noRemoteResults) {
-            searchCache.putSuggestions(
-                cacheKey,
-                SearchCache.SuggestionEntry(
-                    suggestions = (filteredSuggestions + aiCompletions).distinct(),
+                    if (parsedUrl != null) {
+                        val item = fetchParsedUrlItem(parsedUrl)
+                        SuggestionFetchBundle(
+                            history = historyDeferred.await(),
+                            affinities = affinitiesDeferred.await(),
+                            parsedItem = item,
+                            fastApiSearch = null,
+                            innerTubeResult = null,
+                            hadNetworkError = false,
+                        )
+                    } else {
+                        val (backendDto, ytResult) = raceBackendWithFallback(
+                            backendAvailable = backendAvailableProvider(),
+                            fetchBackend = {
+                                (fastApiSearchFetcher(trimmedQuery) as? DiscoveryResult.Success)?.data
+                            },
+                            fetchFallback = {
+                                innerTubeSuggestionsFetcher(trimmedQuery)
+                            },
+                        )
+                        val ytData = ytResult?.getOrNull()
+                        val netErr = backendDto == null && (ytResult?.isFailure == true)
+                        SuggestionFetchBundle(
+                            history = historyDeferred.await(),
+                            affinities = affinitiesDeferred.await(),
+                            parsedItem = null,
+                            fastApiSearch = backendDto,
+                            innerTubeResult = ytData,
+                            hadNetworkError = netErr,
+                        )
+                    }
+                }
+            matchingHistory = historyLoaded
+
+            // Optional BYOK AI autocomplete ONLY for vague mood/era queries when user enabled AI & has own key
+            val aiCompletions = if (parsedUrl == null && smartSuggestionsEnabled && isVagueMoodQuery(trimmedQuery)) {
+                maybeFetchByokQueryCompletions(trimmedQuery)
+            } else {
+                emptyList()
+            }
+
+            // Parse, filter, and locally rank merged results off the main thread
+            val (filteredSuggestions, filteredItems, ranked) = withContext(Dispatchers.Default) {
+                val suggestionQueries = (fastApiSearch?.suggestions?.takeIf { it.isNotEmpty() }
+                    ?: innerTubeResult?.queries.orEmpty()).distinct()
+                val recommendedItems: List<YTItem> = if (fastApiSearch != null) {
+                    fastApiSearch.items.take(4).map { it.toSongItem() } +
+                        fastApiSearch.albums.take(2).map { it.toAlbumItem() } +
+                        fastApiSearch.artists.take(2).map { it.toArtistItem() }
+                } else {
+                    innerTubeResult?.recommendedItems.orEmpty()
+                }
+
+                val items = listOfNotNull(parsedItem) +
+                    recommendedItems
+                        .distinctBy { it.id }
+                        .filter { it.id != parsedItem?.id }
+                        .filterExplicit(hideExplicit)
+                        .filterVideoSongs(hideVideoSongs)
+
+                val merged = searchCache.mergeAndRankSuggestions(
+                    typedQuery = trimmedQuery,
+                    remoteSuggestions = suggestionQueries,
+                    historyEntries = matchingHistory,
+                    listeningAffinities = affinitiesLoaded,
+                    aiCompletions = aiCompletions,
+                )
+
+                Triple(suggestionQueries, items, merged)
+            }
+
+            val noRemoteResults = filteredSuggestions.isEmpty() && filteredItems.isEmpty() && aiCompletions.isEmpty()
+            if (!noRemoteResults) {
+                searchCache.putSuggestions(
+                    cacheKey,
+                    SearchCache.SuggestionEntry(
+                        suggestions = (filteredSuggestions + aiCompletions).distinct(),
+                        items = filteredItems,
+                        isFromLink = parsedUrl != null,
+                        rankedSuggestions = ranked,
+                    ),
+                )
+            }
+
+            val errorText = if (noRemoteResults && (hadNetworkError || (parsedUrl != null && parsedItem == null))) {
+                context.getString(R.string.search_network_error)
+            } else {
+                null
+            }
+
+            emit(
+                SearchSuggestionViewState(
+                    history = matchingHistory,
+                    rankedSuggestions = ranked,
+                    suggestions = filteredSuggestions,
                     items = filteredItems,
                     isFromLink = parsedUrl != null,
+                    isLoading = false,
+                    error = errorText,
+                ),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.tag(TAG).w(t, "Unexpected error loading suggestions for '$trimmedQuery'")
+            emit(
+                SearchSuggestionViewState(
+                    history = matchingHistory,
+                    rankedSuggestions = emptyList(),
+                    isLoading = false,
+                    error = context.getString(R.string.search_network_error),
                 ),
             )
         }
-
-        val errorText = if (noRemoteResults && (hadNetworkError || (parsedUrl != null && parsedItem == null))) {
-            context.getString(R.string.search_network_error)
-        } else {
-            null
-        }
-
-        emit(
-            SearchSuggestionViewState(
-                history = matchingHistory,
-                rankedSuggestions = ranked,
-                suggestions = filteredSuggestions,
-                items = filteredItems,
-                isFromLink = parsedUrl != null,
-                isLoading = false,
-                error = errorText,
-            ),
-        )
     }.flowOn(Dispatchers.IO)
+
+    private data class SuggestionFetchBundle(
+        val history: List<SearchHistory>,
+        val affinities: List<ListeningAffinity>,
+        val parsedItem: YTItem?,
+        val fastApiSearch: YtSearchResponseDto?,
+        val innerTubeResult: SearchSuggestions?,
+        val hadNetworkError: Boolean,
+    )
 
     /**
      * Collects on-device listening history affinities (play count, recency, and quick-skip penalty)
@@ -401,7 +469,10 @@ constructor(
             }
         }
 
-        val likedSongs = runCatching { database.likedSongsByCreateDateAsc().first().takeLast(25) }.getOrDefault(emptyList())
+        // SQL-limited to the 25 most recently liked songs instead of scanning the full table.
+        val likedSongs = runCatching {
+            database.recentLikedSongs(LIKED_SONGS_LIMIT).first()
+        }.getOrDefault(emptyList())
         likedSongs.forEach { song ->
             song.artists.firstOrNull()?.name?.let { artist ->
                 val aSkips = skippedArtists[artist.trim().lowercase(Locale.ROOT)] ?: 0
@@ -463,14 +534,18 @@ constructor(
                         ?: YouTube.artist(parsedUrl.id).getOrNull()?.artist
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
 
     companion object {
+        private const val TAG = "OnlineSearchSuggestionVM"
         private const val SEARCH_DEBOUNCE_MS = 300L
         private const val MIN_QUERY_LENGTH = 2
+        private const val LIKED_SONGS_LIMIT = 25
 
         private val VAGUE_QUERY_MARKERS = setOf(
             "sad", "happy", "chill", "lofi", "lo-fi", "90s", "80s", "2000s", "retro", "old",

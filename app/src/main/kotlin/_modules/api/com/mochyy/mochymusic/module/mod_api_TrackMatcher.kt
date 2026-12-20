@@ -201,7 +201,7 @@ object TrackMatcher {
      * Builds deduplicated search queries to run against modules:
      * - `"Artist - Title"` YouTube titles: prioritizes the parsed song title (+ artist/prefix).
      * - Normal artists: `cleanedTitle + firstArtist`, then `cleanedTitle` only.
-     * - Channel/label artists: `cleanedTitle` only first, then `cleanedTitle + firstArtist`.
+     * - Channel/label artists: `cleanedTitle` only first, then deduplicated/spelling variants, then `cleanedTitle + firstArtist`.
      * - Truncated titles (`…` / `...`): also tries dropping a potentially mid-cut trailing token.
      */
     fun searchQueries(rawTrack: TrackQuery): List<String> {
@@ -219,9 +219,10 @@ object TrackMatcher {
         val cleanSplitPrefix = split?.first?.let { words(it).joinToString(" ") }.orEmpty()
         val cleanSplitTitle = split?.second?.let { core(it) }.orEmpty()
         val titleWithArtist = "$cleanTitle $firstArtist".trim()
+        val baseTitleForVariants = cleanSplitTitle.ifBlank { cleanTitle }
+        val spellingVariants = spellingQueryVariants(baseTitleForVariants)
         val truncatedTrimmed = if (isTruncatedTitle(track.title)) {
-            val baseForTrim = cleanSplitTitle.ifBlank { cleanTitle }
-            val parts = baseForTrim.split(' ').filter { it.isNotEmpty() }
+            val parts = baseTitleForVariants.split(' ').filter { it.isNotEmpty() }
             if (parts.size >= 3) parts.dropLast(1).joinToString(" ") else null
         } else {
             null
@@ -237,6 +238,7 @@ object TrackMatcher {
             }
             if (channelArtist) {
                 add(cleanTitle)
+                spellingVariants.forEach(::add)
                 truncatedTrimmed?.let(::add)
                 if (titleWithArtist.isNotBlank() && titleWithArtist != cleanTitle) {
                     add(titleWithArtist)
@@ -244,10 +246,65 @@ object TrackMatcher {
             } else {
                 if (titleWithArtist.isNotBlank()) add(titleWithArtist)
                 if (cleanTitle != titleWithArtist) add(cleanTitle)
+                spellingVariants.forEach(::add)
                 truncatedTrimmed?.let(::add)
             }
         }
         return rawList.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
+    }
+
+    /** Collapses consecutive repeated words ("guiya guiya" -> "guiya") for cleaner catalog search. */
+    internal fun collapseConsecutiveDuplicateWords(text: String): String {
+        val tokens = text.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.size <= 1) return text.trim()
+        val out = ArrayList<String>(tokens.size)
+        for (tok in tokens) {
+            if (out.isEmpty() || !out.last().equals(tok, ignoreCase = true)) {
+                out.add(tok)
+            }
+        }
+        return out.joinToString(" ")
+    }
+
+    /**
+     * Generates up to 2 fuzzy spelling variants for regional/transliterated titles:
+     * deduplicated consecutive repeats and common swaps (oi <-> oye, guiya <-> guiyan).
+     */
+    internal fun spellingQueryVariants(cleanTitle: String): List<String> {
+        val normalized = cleanTitle.trim()
+        if (normalized.isEmpty()) return emptyList()
+        val variants = mutableListOf<String>()
+
+        val deduped = collapseConsecutiveDuplicateWords(normalized)
+        if (!deduped.equals(normalized, ignoreCase = true)) {
+            variants.add(deduped)
+        }
+
+        val oiSwapped = deduped.split(' ').map { tok ->
+            when {
+                tok.equals("moi", ignoreCase = true) -> "moye"
+                tok.equals("moye", ignoreCase = true) -> "moi"
+                else -> tok
+            }
+        }.joinToString(" ")
+        if (!oiSwapped.equals(deduped, ignoreCase = true) && !oiSwapped.equals(normalized, ignoreCase = true)) {
+            variants.add(oiSwapped)
+        }
+
+        if (variants.size < 2) {
+            val nasalSwapped = deduped.split(' ').map { tok ->
+                when {
+                    tok.equals("guiyan", ignoreCase = true) -> "guiya"
+                    tok.equals("guiya", ignoreCase = true) -> "guiyan"
+                    else -> tok
+                }
+            }.joinToString(" ")
+            if (!nasalSwapped.equals(deduped, ignoreCase = true) && !nasalSwapped.equals(normalized, ignoreCase = true)) {
+                variants.add(nasalSwapped)
+            }
+        }
+
+        return variants.distinct().take(2)
     }
 
     fun score(rawQuery: TrackQuery, song: CatalogTrack): Float {
@@ -343,12 +400,21 @@ object TrackMatcher {
         val wantMs = query.durationMs
         val haveMs = song.durationMs
         val hasDuration = wantMs != null && wantMs > 0L && haveMs != null && haveMs > 0L
+        val channelArtist = isChannelOrLabelArtist(query.artists)
+        // Relax the strict 12s duration gate ONLY for channel/label/production artists with a very
+        // strong title match (handles music-video intros/outros such as 4:06 audio vs 5:38 video).
+        // Normal artist tracks always stay strictly within 12s to block live/remix/wrong cuts.
+        val canRelaxDuration = channelArtist && title >= 0.90f
         val duration = if (hasDuration) {
             val diff = abs(wantMs - haveMs) / 1000f
-            if (diff > 12f) return 0f
             when {
                 diff <= 2f -> 1f
-                else -> 1f - (diff - 2f) / 10f
+                diff <= STRICT_DURATION_DIFF_SEC -> 1f - (diff - 2f) / 10f
+                canRelaxDuration && diff <= RELAXED_DURATION_DIFF_SEC -> {
+                    val ratio = (diff - STRICT_DURATION_DIFF_SEC) / (RELAXED_DURATION_DIFF_SEC - STRICT_DURATION_DIFF_SEC)
+                    (0.35f - ratio * 0.15f).coerceIn(0.20f, 0.35f)
+                }
+                else -> return 0f
             }
         } else {
             0.5f
@@ -511,9 +577,14 @@ object TrackMatcher {
     private fun transliterationVariants(raw: String): Set<String> {
         val clean = foldUnicode(raw).lowercase().filter { it.isLetterOrDigit() }
         if (clean.isEmpty()) return emptySet()
-        val direct = transliterateNormalized(clean)
-        val collapsed = transliterateNormalized(collapseRepeats(clean))
-        return if (direct == collapsed) setOf(direct) else setOf(direct, collapsed)
+        val variants = LinkedHashSet<String>(4)
+        variants.add(transliterateNormalized(clean))
+        variants.add(transliterateNormalized(collapseRepeats(clean)))
+        // Alternate long-vowel variant so both "phool"/"phul" (oo->u) and "khojo"/"khojoo" (oo->o) match.
+        if (clean.contains("oo")) {
+            variants.add(transliterateNormalized(clean.replace("oo", "o")))
+        }
+        return variants
     }
 
     internal fun transliterationKey(raw: String): String {
@@ -539,9 +610,10 @@ object TrackMatcher {
         s = s.replace("aa", "a")
         s = s.replace("ee", "i").replace("ii", "i")
         s = s.replace("oo", "u").replace("uu", "u")
+        // Regional spelling swaps: "oye" <-> "oi" / "oy" (e.g., "moye" <-> "moi")
+        s = s.replace("oye", "oi").replace("oy", "oi")
         s = s.replace("ae", "e").replace("ai", "e").replace("ay", "e").replace("ey", "e").replace("ei", "e")
         s = s.replace("au", "o").replace("aw", "o").replace("ow", "o")
-        s = s.replace("oy", "oi")
         return collapseRepeats(s)
     }
 
@@ -564,4 +636,7 @@ object TrackMatcher {
         text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() && it != "the" && it != "and" }
 
     private fun similarity(a: String, b: String): Float = titleSimilarity(a, b, queryTruncated = false)
+
+    private const val STRICT_DURATION_DIFF_SEC = 12f
+    private const val RELAXED_DURATION_DIFF_SEC = 120f
 }

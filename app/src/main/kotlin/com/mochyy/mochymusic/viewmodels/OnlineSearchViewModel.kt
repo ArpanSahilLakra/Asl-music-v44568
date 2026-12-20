@@ -22,6 +22,7 @@ import com.music.innertube.models.YTItem
 import com.music.innertube.models.filterExplicit
 import com.music.innertube.models.filterVideoSongs
 import com.music.innertube.models.filterYoutubeShorts
+import com.music.innertube.pages.SearchResult
 import com.music.innertube.pages.SearchSummary
 import com.music.innertube.pages.SearchSummaryPage
 import com.mochyy.mochymusic.R
@@ -29,6 +30,7 @@ import com.mochyy.mochymusic.api.youtube.YouTubeDataApiRepository
 import com.mochyy.mochymusic.api.youtube.YouTubeDataApiResult
 import com.mochyy.mochymusic.api.ytmusic.DiscoveryResult
 import com.mochyy.mochymusic.api.ytmusic.YtMusicBackendClient
+import com.mochyy.mochymusic.api.ytmusic.raceBackendWithFallback
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
 import com.mochyy.mochymusic.constants.HideYoutubeShortsKey
@@ -40,6 +42,7 @@ import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +57,7 @@ import javax.inject.Inject
 private const val DATA_API_CONTINUATION_PREFIX = "dataapi:"
 private const val FAST_API_CONTINUATION_PREFIX = "fastapi:"
 
-private data class SearchFilterPrefs(
+internal data class SearchFilterPrefs(
     val hideExplicit: Boolean,
     val hideVideoSongs: Boolean,
     val hideYoutubeShorts: Boolean,
@@ -87,6 +90,18 @@ constructor(
     val loadingMoreMap = mutableStateMapOf<String, Boolean>()
 
     private var loadMoreJob: Job? = null
+
+    // Testable seams (unused in production)
+    internal var backendAvailableProvider: () -> Boolean =
+        { ytMusicBackendClient.isBackendAvailable() }
+    internal var fastApiSummaryFetcher: suspend (SearchFilterPrefs) -> SearchSummaryPage? =
+        { prefs -> loadSummaryFromFastApi(prefs) }
+    internal var fastApiFilterFetcher: suspend (YouTube.SearchFilter, SearchFilterPrefs) -> ItemsPage? =
+        { activeFilter, prefs -> loadFilterFromFastApi(activeFilter, prefs) }
+    internal var innerTubeSummaryFetcher: suspend (String) -> Result<SearchSummaryPage> =
+        { q -> YouTube.searchSummary(q) }
+    internal var innerTubeFilterFetcher: suspend (String, YouTube.SearchFilter) -> Result<SearchResult> =
+        { q, f -> YouTube.search(q, f) }
 
     fun retry() {
         val activeFilter = filter.value
@@ -121,55 +136,77 @@ constructor(
         }
     }
 
-    private suspend fun loadSummary(prefs: SearchFilterPrefs, bypassCache: Boolean) {
+    internal suspend fun loadSummary(prefs: SearchFilterPrefs, bypassCache: Boolean) {
         summaryError = null
         val cacheKey = "summary|$query|${prefs.hideExplicit}|${prefs.hideVideoSongs}|${prefs.hideYoutubeShorts}"
-        if (!bypassCache) {
-            searchCache.getSummary(cacheKey)?.let { cached ->
-                summaryPage = cached
-                return
-            }
-        }
-
-        val (resultPage, hadError) = withContext(Dispatchers.IO) {
-            var page: SearchSummaryPage? = loadSummaryFromFastApi(prefs)
-            var networkFailed = false
-
-            if (page == null && prefs.preferDataApi && dataApiRepository.isKeyConfigured()) {
-                page = loadSummaryFromDataApi(prefs)
-            }
-            if (page == null) {
-                val ytResult = YouTube.searchSummary(query)
-                ytResult.onSuccess { raw ->
-                    val filtered = withContext(Dispatchers.Default) { applySummaryFilters(raw, prefs) }
-                    if (filtered.summaries.any { it.items.isNotEmpty() }) {
-                        page = filtered
-                    }
-                }.onFailure { err ->
-                    networkFailed = true
-                    Timber.tag(TAG).w(err, "Search summary failed for '$query'")
-                    reportException(err)
+        try {
+            if (!bypassCache) {
+                searchCache.getSummary(cacheKey)?.let { cached ->
+                    summaryPage = cached
+                    return
                 }
             }
-            if (page == null && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
-                page = loadSummaryFromDataApi(prefs)
-            }
-            page to networkFailed
-        }
 
-        if (resultPage != null) {
-            searchCache.putSummary(cacheKey, resultPage)
-            summaryPage = resultPage
-            summaryError = null
-        } else if (hadError) {
+            val (resultPage, hadError) = withContext(Dispatchers.IO) {
+                var page: SearchSummaryPage? = null
+                var networkFailed = false
+                var dataApiAttempted = false
+
+                if (prefs.preferDataApi && dataApiRepository.isKeyConfigured()) {
+                    dataApiAttempted = true
+                    page = loadSummaryFromDataApi(prefs)
+                }
+
+                if (page == null) {
+                    val (fastApiPage, ytResult) = raceBackendWithFallback(
+                        backendAvailable = backendAvailableProvider(),
+                        fetchBackend = { fastApiSummaryFetcher(prefs) },
+                        fetchFallback = { innerTubeSummaryFetcher(query) },
+                    )
+                    if (fastApiPage != null) {
+                        page = fastApiPage
+                    } else if (ytResult != null) {
+                        ytResult.onSuccess { raw ->
+                            val filtered = withContext(Dispatchers.Default) { applySummaryFilters(raw, prefs) }
+                            if (filtered.summaries.any { it.items.isNotEmpty() }) {
+                                page = filtered
+                            }
+                        }.onFailure { err ->
+                            networkFailed = true
+                            Timber.tag(TAG).w(err, "Search summary failed for '$query'")
+                            reportException(err)
+                        }
+                    }
+                }
+
+                if (page == null && !dataApiAttempted && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
+                    page = loadSummaryFromDataApi(prefs)
+                }
+                page to networkFailed
+            }
+
+            if (resultPage != null) {
+                if (resultPage.summaries.any { it.items.isNotEmpty() }) {
+                    searchCache.putSummary(cacheKey, resultPage)
+                }
+                summaryPage = resultPage
+                summaryError = null
+            } else if (hadError) {
+                summaryError = context.getString(R.string.search_network_error)
+            } else {
+                summaryPage = SearchSummaryPage(emptyList())
+                summaryError = null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.tag(TAG).w(t, "Unexpected error loading summary for '$query'")
+            reportException(t)
             summaryError = context.getString(R.string.search_network_error)
-        } else {
-            summaryPage = SearchSummaryPage(emptyList())
-            summaryError = null
         }
     }
 
-    private suspend fun loadFilter(
+    internal suspend fun loadFilter(
         activeFilter: YouTube.SearchFilter,
         prefs: SearchFilterPrefs,
         bypassCache: Boolean,
@@ -177,58 +214,78 @@ constructor(
         val filterKey = activeFilter.value
         filterErrors.remove(filterKey)
         val cacheKey = "filter|$query|$filterKey|${prefs.hideExplicit}|${prefs.hideVideoSongs}|${prefs.hideYoutubeShorts}"
-        if (!bypassCache) {
-            searchCache.getFilterPage(cacheKey)?.let { cached ->
-                viewStateMap[filterKey] = cached
-                return
-            }
-        }
-
-        val (resultPage, hadError) = withContext(Dispatchers.IO) {
-            val supportsDataApi =
-                filterKey == FILTER_SONG.value || filterKey == FILTER_VIDEO.value
-
-            var page: ItemsPage? = loadFilterFromFastApi(activeFilter, prefs)
-            var networkFailed = false
-
-            if (page == null && prefs.preferDataApi && supportsDataApi && dataApiRepository.isKeyConfigured()) {
-                page = loadFilterFromDataApi(prefs)
-            }
-            if (page == null) {
-                val ytResult = YouTube.search(query, activeFilter)
-                ytResult.onSuccess { result ->
-                    val filteredItems = withContext(Dispatchers.Default) {
-                        applyItemFilters(result.items.distinctBy { it.id }, prefs)
-                    }
-                    if (filteredItems.isNotEmpty() || !supportsDataApi || !prefs.useFallback) {
-                        page = ItemsPage(
-                            items = filteredItems,
-                            continuation = result.continuation,
-                        )
-                    }
-                }.onFailure { err ->
-                    networkFailed = true
-                    Timber.tag(TAG).w(err, "Filtered search failed for '$query' ($filterKey)")
-                    reportException(err)
+        try {
+            if (!bypassCache) {
+                searchCache.getFilterPage(cacheKey)?.let { cached ->
+                    viewStateMap[filterKey] = cached
+                    return
                 }
             }
-            if (page == null && supportsDataApi && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
-                page = loadFilterFromDataApi(prefs)
-            }
-            page to networkFailed
-        }
 
-        if (resultPage != null) {
-            if (resultPage.items.isNotEmpty()) {
-                searchCache.putFilterPage(cacheKey, resultPage)
+            val (resultPage, hadError) = withContext(Dispatchers.IO) {
+                val supportsDataApi =
+                    filterKey == FILTER_SONG.value || filterKey == FILTER_VIDEO.value
+
+                var page: ItemsPage? = null
+                var networkFailed = false
+                var dataApiAttempted = false
+
+                if (prefs.preferDataApi && supportsDataApi && dataApiRepository.isKeyConfigured()) {
+                    dataApiAttempted = true
+                    page = loadFilterFromDataApi(prefs)
+                }
+
+                if (page == null) {
+                    val (fastApiPage, ytResult) = raceBackendWithFallback(
+                        backendAvailable = backendAvailableProvider(),
+                        fetchBackend = { fastApiFilterFetcher(activeFilter, prefs) },
+                        fetchFallback = { innerTubeFilterFetcher(query, activeFilter) },
+                    )
+                    if (fastApiPage != null) {
+                        page = fastApiPage
+                    } else if (ytResult != null) {
+                        ytResult.onSuccess { result ->
+                            val filteredItems = withContext(Dispatchers.Default) {
+                                applyItemFilters(result.items.distinctBy { it.id }, prefs)
+                            }
+                            if (filteredItems.isNotEmpty() || !supportsDataApi || !prefs.useFallback) {
+                                page = ItemsPage(
+                                    items = filteredItems,
+                                    continuation = result.continuation,
+                                )
+                            }
+                        }.onFailure { err ->
+                            networkFailed = true
+                            Timber.tag(TAG).w(err, "Filtered search failed for '$query' ($filterKey)")
+                            reportException(err)
+                        }
+                    }
+                }
+
+                if (page == null && !dataApiAttempted && supportsDataApi && prefs.useFallback && dataApiRepository.isKeyConfigured()) {
+                    page = loadFilterFromDataApi(prefs)
+                }
+                page to networkFailed
             }
-            viewStateMap[filterKey] = resultPage
-            filterErrors.remove(filterKey)
-        } else if (hadError) {
+
+            if (resultPage != null) {
+                if (resultPage.items.isNotEmpty()) {
+                    searchCache.putFilterPage(cacheKey, resultPage)
+                }
+                viewStateMap[filterKey] = resultPage
+                filterErrors.remove(filterKey)
+            } else if (hadError) {
+                filterErrors[filterKey] = context.getString(R.string.search_network_error)
+            } else {
+                viewStateMap[filterKey] = ItemsPage(emptyList(), null)
+                filterErrors.remove(filterKey)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.tag(TAG).w(t, "Unexpected error loading filtered search for '$query' ($filterKey)")
+            reportException(t)
             filterErrors[filterKey] = context.getString(R.string.search_network_error)
-        } else {
-            viewStateMap[filterKey] = ItemsPage(emptyList(), null)
-            filterErrors.remove(filterKey)
         }
     }
 

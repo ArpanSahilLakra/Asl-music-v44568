@@ -29,6 +29,9 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import java.net.Proxy
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.util.*
 import kotlin.io.encoding.Base64
@@ -182,6 +185,7 @@ class InnerTube {
         maxAttempts: Int = 3,
         initialDelay: Long = 500L,
         factor: Double = 2.0,
+        retryOnTimeout: Boolean = true,
         block: suspend () -> T,
     ): T {
         if (offline) throw OfflineModeException()
@@ -190,7 +194,17 @@ class InnerTube {
         while (true) {
             try {
                 return block()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: IOException) {
+                if (!retryOnTimeout && (
+                        e is HttpRequestTimeoutException ||
+                            e is SocketTimeoutException ||
+                            e is UnknownHostException
+                        )
+                ) {
+                    throw e
+                }
                 attempt++
                 if (attempt >= maxAttempts) throw e
                 delay(currentDelay)
@@ -204,8 +218,18 @@ class InnerTube {
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
-    ) = withRetry {
+    ) = withRetry(
+        maxAttempts = SEARCH_MAX_ATTEMPTS,
+        initialDelay = SEARCH_RETRY_DELAY_MS,
+        factor = 1.5,
+        retryOnTimeout = false,
+    ) {
         httpClient.post("search") {
+            timeout {
+                connectTimeoutMillis = SEARCH_CONNECT_TIMEOUT_MS
+                socketTimeoutMillis = SEARCH_READ_TIMEOUT_MS
+                requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS
+            }
             ytClient(client, setLogin = useLoginForBrowse)
             setBody(
                 SearchBody(
@@ -351,8 +375,18 @@ class InnerTube {
     suspend fun getSearchSuggestions(
         client: YouTubeClient,
         input: String,
-    ) = withRetry {
+    ) = withRetry(
+        maxAttempts = SUGGESTIONS_MAX_ATTEMPTS,
+        initialDelay = SEARCH_RETRY_DELAY_MS,
+        factor = 1.5,
+        retryOnTimeout = false,
+    ) {
         httpClient.post("music/get_search_suggestions") {
+            timeout {
+                connectTimeoutMillis = SEARCH_CONNECT_TIMEOUT_MS
+                socketTimeoutMillis = SEARCH_READ_TIMEOUT_MS
+                requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS
+            }
             ytClient(client)
             setBody(
                 GetSearchSuggestionsBody(
@@ -361,6 +395,15 @@ class InnerTube {
                 )
             )
         }
+    }
+
+    private companion object {
+        const val SEARCH_CONNECT_TIMEOUT_MS = 10_000L
+        const val SEARCH_READ_TIMEOUT_MS = 15_000L
+        const val SEARCH_REQUEST_TIMEOUT_MS = 15_000L
+        const val SEARCH_RETRY_DELAY_MS = 300L
+        const val SEARCH_MAX_ATTEMPTS = 2
+        const val SUGGESTIONS_MAX_ATTEMPTS = 1
     }
 
     suspend fun getQueue(

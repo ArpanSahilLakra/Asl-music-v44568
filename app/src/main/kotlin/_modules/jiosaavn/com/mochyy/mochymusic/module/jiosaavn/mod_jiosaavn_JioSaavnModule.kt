@@ -114,7 +114,7 @@ class JioSaavnModule : SourceModule {
             var lastHttpError: Int? = null
             var hadOkSearch = false
             for (query in queries) {
-                val response = runCatching { host.http(HttpRequest(searchUrl(query, 10), headers = headers)) }.getOrElse {
+                val response = runCatching { host.http(HttpRequest(searchUrl(query, SearchResultLimit), headers = headers)) }.getOrElse {
                     report(DiagnosticStep("Find the song", false, "JioSaavn didn't answer"))
                     markUnreachable("JioSaavn didn't answer")
                     return ResolveResult.Unavailable("JioSaavn didn't answer")
@@ -265,6 +265,7 @@ class JioSaavnModule : SourceModule {
         const val Option160 = "160"
         const val Option96 = "96"
         private const val Api = "https://www.jiosaavn.com/api.php"
+        private const val SearchResultLimit = 25
         private const val MediaKey = "38346591"
         private const val MissMemoryMs = 30L * 60 * 1000
         private const val UnreachableRetryMs = 10L * 60 * 1000
