@@ -52,6 +52,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -677,10 +678,12 @@ fun RemoteControlOverlayHost(
     // Priority 5: Direct messages from heartbeat reply (shown once each; OK calls mark_message_read)
     val directMessage = pendingDirectMessages.firstOrNull()
     if (privacyConsentAccepted && directMessage != null) {
-        DirectMessageDialog(
-            message = directMessage,
-            onConfirm = { repository.acknowledgeDirectMessage(directMessage.id) },
-        )
+        key(directMessage.id) {
+            DirectMessageDialog(
+                message = directMessage,
+                onConfirm = { repository.acknowledgeDirectMessage(directMessage.id) },
+            )
+        }
         return
     }
 
@@ -800,70 +803,44 @@ fun RemoteControlOverlayHost(
     // Priority 7: One-time announcements
     val announcement = snapshot.nextUnseenAnnouncement(seenAnnouncementIds, nowInstant = nowInstant)
     if (announcement != null) {
-        val hasActionButton = !announcement.buttonText.isNullOrBlank() &&
-            safeExternalUriOrNull(announcement.buttonUrl) != null
-        AlertDialog(
-            onDismissRequest = { repository.markAnnouncementSeen(announcement.id) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.notification),
-                    contentDescription = "Announcement",
-                    tint = MaterialTheme.colorScheme.primary,
+        key(announcement.id) {
+            val hasActionButton = !announcement.buttonText.isNullOrBlank() &&
+                safeExternalUriOrNull(announcement.buttonUrl) != null
+            val popupText = remember(announcement.id, announcement.title, announcement.displayMessage) {
+                resolveRemotePopupText(
+                    rawTitle = announcement.title,
+                    rawBody = announcement.displayMessage,
+                    fallbackHeadline = "Announcement",
                 )
-            },
-            title = {
-                Text(
-                    text = announcement.title.trim().ifBlank { "Announcement" },
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    if (announcement.displayMessage.isNotBlank()) {
-                        Text(
-                            text = announcement.displayMessage.trim(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (hasActionButton) {
-                    Button(
-                        onClick = {
-                            repository.markAnnouncementSeen(announcement.id)
-                            openExternalUrlSafely(context, announcement.buttonUrl)
-                        },
-                        modifier = Modifier.testTag("remote_announcement_action_button"),
-                    ) {
-                        Text(announcement.buttonText!!.trim())
-                    }
+            }
+            AnimatedRemotePopup(
+                title = popupText.headline,
+                body = popupText.body,
+                iconPainter = painterResource(R.drawable.notification),
+                iconContentDescription = "Announcement",
+                isWarning = false,
+                primaryButtonText = if (hasActionButton) announcement.buttonText!!.trim() else "Got it",
+                primaryButtonTestTag = if (hasActionButton) {
+                    "remote_announcement_action_button"
                 } else {
-                    Button(
-                        onClick = { repository.markAnnouncementSeen(announcement.id) },
-                        modifier = Modifier.testTag("remote_announcement_ok_button"),
-                    ) {
-                        Text("Got it")
+                    "remote_announcement_ok_button"
+                },
+                onPrimaryClick = {
+                    repository.markAnnouncementSeen(announcement.id)
+                    if (hasActionButton) {
+                        openExternalUrlSafely(context, announcement.buttonUrl)
                     }
-                }
-            },
-            dismissButton = if (hasActionButton) {
-                {
-                    TextButton(
-                        onClick = { repository.markAnnouncementSeen(announcement.id) },
-                        modifier = Modifier.testTag("remote_announcement_dismiss_button"),
-                    ) {
-                        Text("Close")
-                    }
-                }
-            } else null,
-        )
+                },
+                secondaryButtonText = if (hasActionButton) "Close" else null,
+                secondaryButtonTestTag = if (hasActionButton) "remote_announcement_dismiss_button" else null,
+                onSecondaryClick = if (hasActionButton) {
+                    { repository.markAnnouncementSeen(announcement.id) }
+                } else {
+                    null
+                },
+                onDismiss = { repository.markAnnouncementSeen(announcement.id) },
+            )
+        }
         return
     }
 
@@ -958,76 +935,24 @@ private fun DirectMessageDialog(
     onConfirm: () -> Unit,
 ) {
     val isWarning = message.isWarning
-    AlertDialog(
-        onDismissRequest = onConfirm,
-        icon = {
-            if (isWarning) {
-                Icon(
-                    imageVector = Icons.Rounded.Warning,
-                    contentDescription = "Warning",
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            } else {
-                Icon(
-                    painter = painterResource(R.drawable.notification),
-                    contentDescription = "Notice",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-        },
-        title = {
-            Text(
-                text = message.title.trim().ifBlank { if (isWarning) "Warning" else "Notice" },
-                fontWeight = FontWeight.SemiBold,
-                color = if (isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (isWarning) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = message.body.trim(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                } else {
-                    Text(
-                        text = message.body.trim(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = if (isWarning) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
-                modifier = Modifier.testTag("remote_direct_message_ok_button"),
-            ) {
-                Text("OK")
-            }
-        },
+    val popupText = remember(message.id, message.title, message.body, isWarning) {
+        resolveRemotePopupText(
+            rawTitle = message.title,
+            rawBody = message.body,
+            fallbackHeadline = if (isWarning) "Warning" else "Notice",
+        )
+    }
+    AnimatedRemotePopup(
+        title = popupText.headline,
+        body = popupText.body,
+        iconVector = if (isWarning) Icons.Rounded.Warning else null,
+        iconPainter = if (isWarning) null else painterResource(R.drawable.notification),
+        iconContentDescription = if (isWarning) "Warning" else "Notice",
+        isWarning = isWarning,
+        primaryButtonText = "OK",
+        primaryButtonTestTag = "remote_direct_message_ok_button",
+        onPrimaryClick = onConfirm,
+        onDismiss = onConfirm,
     )
 }
 
