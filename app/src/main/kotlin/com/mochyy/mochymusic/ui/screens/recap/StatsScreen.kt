@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -223,16 +224,41 @@ fun StatsScreen(navController: NavController) {
                 item(key = "expandAll") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(start = PagePadding, top = 4.dp, bottom = 14.dp)
-                            .clip(CircleShape)
-                            .background(ChipBg)
-                            .clickable { val open = !allOpen; CardKeys.forEach { expanded[it] = open } }
-                            .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(start = PagePadding, end = PagePadding, top = 4.dp, bottom = 14.dp),
                     ) {
-                        Text(if (allOpen) "Collapse all" else "Expand all", style = statsText(13f, FontWeight.SemiBold, tracking = 0f))
-                        Spacer(Modifier.width(4.dp))
-                        Chevron(open = allOpen, size = 18)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(CircleShape)
+                                .background(ChipBg)
+                                .clickable { val open = !allOpen; CardKeys.forEach { expanded[it] = open } }
+                                .padding(start = 16.dp, end = 12.dp),
+                        ) {
+                            Text(if (allOpen) "Collapse all" else "Expand all", style = statsText(13f, FontWeight.SemiBold, tracking = 0f))
+                            Spacer(Modifier.width(4.dp))
+                            Chevron(open = allOpen, size = 18)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(Color(0xFF0D9488), Color(0xFF7C3AED))))
+                                .clickable { navController.navigate("year_recap_share/$year") }
+                                .padding(horizontal = 16.dp)
+                                .testTag("share_my_year_button"),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.share),
+                                contentDescription = "Share my year",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share my year", style = statsText(13f, FontWeight.Bold, Color.White, tracking = 0f))
+                        }
                     }
                 }
 

@@ -520,6 +520,130 @@ class SourceModulesRoutingRegressionTest {
         }
     }
 
+    @Test
+    fun newOrder_defaultsAndMigratesLegacyPrefs_andFallsBackInExactOrder() = runBlocking {
+        val expectedOrder = listOf(
+            JioSaavnModule.Id,
+            SourceModules.YouTubeId,
+            AppleMusicModule.Id,
+            MonochromeModule.Id,
+        )
+        // Fresh prefs default to new order
+        assertEquals(expectedOrder, sourceModules.order.value)
+        assertEquals(expectedOrder, sourceModules.downloadOrder.value)
+
+        // Simulate legacy saved prefs from the old Monochrome-first version
+        context.getSharedPreferences("source_modules", Context.MODE_PRIVATE).edit()
+            .clear()
+            .putString("provider_order", "${MonochromeModule.Id},${JioSaavnModule.Id},${AppleMusicModule.Id},${SourceModules.YouTubeId},custom_ext")
+            .putString("download_order", "${MonochromeModule.Id},${JioSaavnModule.Id},${AppleMusicModule.Id},${SourceModules.YouTubeId}")
+            .putString("module_order", "${MonochromeModule.Id},${JioSaavnModule.Id},${AppleMusicModule.Id}")
+            .putBoolean("order_monochrome_first", true)
+            .putBoolean("order_jiosaavn_fallback", true)
+            .commit()
+
+        val migratedRegistry = ModuleRegistry(context)
+        val migratedSources = SourceModules(context, migratedRegistry)
+        assertEquals(expectedOrder + "custom_ext", migratedSources.order.value)
+        assertEquals(expectedOrder, migratedSources.downloadOrder.value)
+
+        // Verify fallback chain: JioSaavn -> YouTube -> Apple Music -> Monochrome
+        val calls = mutableListOf<String>()
+        val jioMiss = fakeModule(JioSaavnModule.Id, "JioSaavn") {
+            calls += JioSaavnModule.Id
+            ResolveResult.NotFound("miss")
+        }
+        val appleMiss = fakeModule(
+            id = AppleMusicModule.Id,
+            name = "Apple Music",
+            requiresSignIn = true,
+            account = AccountState.SignedIn("user"),
+        ) {
+            calls += AppleMusicModule.Id
+            ResolveResult.NotFound("miss")
+        }
+        val monoMiss = fakeModule(MonochromeModule.Id, "Monochrome") {
+            calls += MonochromeModule.Id
+            ResolveResult.NotFound("miss")
+        }
+        migratedRegistry.setModulesForTesting(
+            listOf(
+                monoMiss to ModuleOrigin.BuiltIn,
+                jioMiss to ModuleOrigin.BuiltIn,
+                appleMiss to ModuleOrigin.BuiltIn,
+            ),
+            attachHost = false,
+        )
+        migratedRegistry.setEnabled(JioSaavnModule.Id, true)
+        migratedRegistry.setEnabled(SourceModules.YouTubeId, true)
+        migratedRegistry.setEnabled(AppleMusicModule.Id, true)
+        migratedRegistry.setEnabled(MonochromeModule.Id, true)
+
+        val query = TrackQuery("Test Song", listOf("Test Artist"), durationMs = 200_000L)
+
+        // Pass 1: JioSaavn misses -> hands off to YouTube (Apple Music & Monochrome not called yet)
+        val firstRoute = migratedSources.route(query, skip = emptySet())
+        assertEquals(SourceModules.Route.YouTube, firstRoute)
+        assertEquals(listOf(JioSaavnModule.Id), calls)
+
+        // Pass 2: YouTube also failed -> skips JioSaavn & YouTube, tries Apple Music THEN Monochrome -> Exhausted
+        calls.clear()
+        val exhaustedRoute = migratedSources.route(query, skip = setOf(JioSaavnModule.Id, SourceModules.YouTubeId))
+        assertTrue("Expected Exhausted, got $exhaustedRoute", exhaustedRoute is SourceModules.Route.Exhausted)
+        assertEquals(listOf(AppleMusicModule.Id, MonochromeModule.Id), calls)
+        assertEquals(
+            listOf("Apple Music", "Monochrome"),
+            (exhaustedRoute as SourceModules.Route.Exhausted).triedModuleNames,
+        )
+    }
+
+    @Test
+    fun staleRemoteCacheMapping_isBypassedWhenLowerPriorityWithoutDeleting() = runBlocking {
+        val localDb = Room.inMemoryDatabaseBuilder(
+            context,
+            com.mochyy.mochymusic.db.InternalDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val musicDb = com.mochyy.mochymusic.db.MusicDatabase(localDb)
+            val localProvider = LocalAudioProvider(context, musicDb)
+            val licensedProvider = LicensedAudioProvider().apply {
+                streamProbeOverride = { url, _ -> LicensedAudioProvider.StreamProbeResult(playableUrl = url, httpCode = 200) }
+            }
+            val resolver = AudioSourceResolver(localProvider, licensedProvider, authRepo)
+            val metadata = MediaMetadata(
+                id = "yt_order_test_1",
+                title = "Khojo Na Moi Guiya",
+                artists = listOf(MediaMetadata.Artist(id = null, name = "Pritam Kumar")),
+                duration = 238,
+                thumbnailUrl = null,
+            )
+            val monoModule = fakeModule(MonochromeModule.Id, "Monochrome") { ResolveResult.NotFound("unused") }
+            resolver.cacheModuleMatch("yt_order_test_1", metadata, monoModule, sampleStream("Monochrome", "mono_old"))
+
+            // When JioSaavn is top priority, cached Monochrome mapping is skipped (not returned)
+            val skipped = resolver.resolve(
+                metadata = metadata,
+                emitUnavailableUiNotice = false,
+                includeLicensedProviders = false,
+                preferredRemoteModuleId = JioSaavnModule.Id,
+                preferredRemoteProviderName = "JioSaavn",
+            )
+            assertTrue("Expected stale Monochrome cache to be skipped when JioSaavn is top, got $skipped", skipped is AudioSourceResult.Unavailable)
+
+            // When Monochrome IS the remaining top priority (after JioSaavn/YouTube/Apple fail), cached Monochrome entry is still intact
+            val reused = resolver.resolve(
+                metadata = metadata,
+                emitUnavailableUiNotice = false,
+                includeLicensedProviders = false,
+                preferredRemoteModuleId = MonochromeModule.Id,
+                preferredRemoteProviderName = "Monochrome",
+            )
+            assertTrue("Expected Monochrome cache entry to be preserved and reused when Monochrome is top, got $reused", reused is AudioSourceResult.AuthorizedStream)
+        } finally {
+            localDb.close()
+        }
+    }
+
     private fun sampleStream(label: String, matchedId: String) = SourceStream(
         url = "https://cdn.example/$matchedId.mp4",
         format = StreamFormat.Progressive,

@@ -384,6 +384,17 @@ fun NavGraphBuilder.navigationBuilder(
         com.mochyy.mochymusic.ui.screens.recap.StatsScreen(navController = navController)
     }
 
+    composable(
+        route = "year_recap_share/{year}",
+        arguments = listOf(navArgument("year") { type = NavType.IntType }),
+    ) { entry ->
+        val year = entry.arguments?.getInt("year") ?: java.time.LocalDate.now().year
+        com.mochyy.mochymusic.ui.screens.recap.YearRecapShareScreen(
+            navController = navController,
+            year = year,
+        )
+    }
+
     composable("cipher_settings") {
         com.mochyy.mochymusic.ui.screens.settings.CipherSettingsScreen(navController = navController)
     }

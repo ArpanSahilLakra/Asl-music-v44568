@@ -51,27 +51,17 @@ class SourceModules @Inject constructor(
 
     private fun readOrder(): List<String> {
         var saved = prefs.getString("provider_order", null)?.split(',')?.filter { it.isNotBlank() }.orEmpty()
-        // Monochrome is preferred when it has the song (lossless): first by default, and moved to
-        // the top once for orders saved before it was
-        if (!prefs.getBoolean("order_monochrome_first", false)) {
-            saved = listOf(MonochromeModule.Id) + saved.filter { it != MonochromeModule.Id }
+        if (!prefs.getBoolean(OrderMigrationV1Key, false)) {
+            val extras = saved.filter { it !in KnownOrder }
+            saved = KnownOrder + extras
             prefs.edit {
-                putString("provider_order", (saved + KnownOrder).distinct().joinToString(","))
+                putString("provider_order", saved.joinToString(","))
                 putBoolean("order_monochrome_first", true)
-            }
-        }
-        if (!prefs.getBoolean("order_jiosaavn_fallback", false)) {
-            val withoutSaavn = saved.filter { it != JioSaavnModule.Id }
-            val ytIdx = withoutSaavn.indexOf(YouTubeId)
-            saved = if (ytIdx >= 0) {
-                withoutSaavn.take(ytIdx + 1) + JioSaavnModule.Id + withoutSaavn.drop(ytIdx + 1)
-            } else {
-                withoutSaavn + JioSaavnModule.Id
-            }
-            prefs.edit {
-                putString("provider_order", (saved + KnownOrder).distinct().joinToString(","))
                 putBoolean("order_jiosaavn_fallback", true)
+                putBoolean(OrderMigrationV1Key, true)
             }
+            android.util.Log.i(Tag, "Migrated provider_order to new default: ${saved.joinToString(" -> ")}")
+            return saved
         }
         return (saved + KnownOrder).distinct()
     }
@@ -92,6 +82,16 @@ class SourceModules @Inject constructor(
 
     private fun readDownloadOrder(): List<String> {
         val saved = prefs.getString("download_order", null)?.split(',')?.filter { it.isNotBlank() }
+        if (!prefs.getBoolean(DownloadOrderMigrationV1Key, false)) {
+            val extras = saved.orEmpty().filter { it !in KnownOrder }
+            val migrated = KnownOrder + extras
+            prefs.edit {
+                putString("download_order", migrated.joinToString(","))
+                putBoolean(DownloadOrderMigrationV1Key, true)
+            }
+            android.util.Log.i(Tag, "Migrated download_order to new default: ${migrated.joinToString(" -> ")}")
+            return migrated
+        }
         if (saved != null) return (saved + KnownOrder).distinct()
         val copy = _order.value
         prefs.edit { putString("download_order", copy.joinToString(",")) }
@@ -181,9 +181,9 @@ class SourceModules @Inject constructor(
             .filter { it.adds(ModuleFeature.AudioSource) }
             .map { it.id }
         return if (YouTubeId in skip && screenAudioOrder.isNotEmpty()) {
-            (screenAudioOrder + baseOrder).distinct()
+            (screenAudioOrder + baseOrder + KnownOrder).distinct()
         } else {
-            baseOrder
+            (baseOrder + KnownOrder).distinct()
         }
     }
 
@@ -195,28 +195,46 @@ class SourceModules @Inject constructor(
         picksFor: (id: String, module: SourceModule) -> Map<String, String>,
         accept: (id: String, stream: SourceStream) -> Boolean,
     ): Route = withContext(Dispatchers.IO) {
+        val label = track?.title ?: "<no-title>"
         val asked = mutableListOf<String>()
         for (id in order) {
-            if (id in skip || !usable(id)) continue
+            if (id in skip) {
+                android.util.Log.d(Tag, "skip[$label]: $id (already failed/skipped)")
+                continue
+            }
+            if (!usable(id)) {
+                android.util.Log.d(Tag, "skip[$label]: $id (disabled or not signed in)")
+                continue
+            }
             asked += id
             if (id == YouTubeId) break
         }
+        android.util.Log.i(Tag, "route[$label]: order=${order.joinToString(" -> ")} active=${asked.joinToString(" -> ")}")
         val triedIds = mutableListOf<String>()
         val triedNames = mutableListOf<String>()
         val timeoutMs = moduleTimeoutMs.coerceAtLeast(1L)
 
         for (id in asked) {
-            if (id == YouTubeId) return@withContext Route.YouTube
-            val module = module(id) ?: continue
+            if (id == YouTubeId) {
+                android.util.Log.i(Tag, "try[$label]: youtube selected (handed off to YouTube player)")
+                return@withContext Route.YouTube
+            }
+            val module = module(id) ?: run {
+                android.util.Log.w(Tag, "skip[$label]: $id has no audio module instance")
+                continue
+            }
             triedIds += id
             triedNames += module.info.name
             if (track == null) continue
 
+            val startMs = System.currentTimeMillis()
+            var failureMessage: String? = null
             val answer = resolveScope.async {
                 runCatching { module.resolve(track, picksFor(id, module)) }
                     .onFailure {
                         if (it !is CancellationException) {
-                            android.util.Log.w(Tag, "$id failed for ${track.title}", it)
+                            failureMessage = it.message ?: it::class.java.simpleName
+                            android.util.Log.w(Tag, "try[$label]: $id exception: $failureMessage", it)
                         }
                     }
                     .getOrNull()
@@ -226,20 +244,26 @@ class SourceModules @Inject constructor(
             } finally {
                 if (answer.isActive) answer.cancel()
             }
+            val elapsedMs = System.currentTimeMillis() - startMs
             if (result == null) {
-                android.util.Log.i(Tag, "$id timed out/failed after ${timeoutMs}ms for ${track.title}, moving on")
+                val reason = failureMessage ?: "timeout after ${timeoutMs}ms"
+                android.util.Log.i(Tag, "fail[$label]: $id failed ($reason) in ${elapsedMs}ms, moving to next provider")
                 continue
             }
             when (result) {
                 is ResolveResult.Found -> {
-                    if (!accept(id, result.stream)) continue
-                    android.util.Log.i(Tag, "$id: ${track.title} -> ${result.stream.matched.title} (${result.stream.qualityLabel})")
+                    if (!accept(id, result.stream)) {
+                        android.util.Log.i(Tag, "fail[$label]: $id rejected (${result.stream.format} ${result.stream.codec}) in ${elapsedMs}ms, moving to next provider")
+                        continue
+                    }
+                    android.util.Log.i(Tag, "ok[$label]: $id -> ${result.stream.matched.title} (${result.stream.qualityLabel}) in ${elapsedMs}ms")
                     return@withContext Route.Module(module, result.stream)
                 }
-                is ResolveResult.NotFound -> android.util.Log.i(Tag, "$id: ${track.title}: ${result.reason}")
-                is ResolveResult.Unavailable -> android.util.Log.i(Tag, "$id unavailable for ${track.title}: ${result.reason}")
+                is ResolveResult.NotFound -> android.util.Log.i(Tag, "fail[$label]: $id not_found (${result.reason}) in ${elapsedMs}ms, moving to next provider")
+                is ResolveResult.Unavailable -> android.util.Log.i(Tag, "fail[$label]: $id unavailable (${result.reason}) in ${elapsedMs}ms, moving to next provider")
             }
         }
+        android.util.Log.w(Tag, "exhausted[$label]: all eligible providers failed; tried=${triedNames.joinToString(", ")}")
         Route.Exhausted(
             triedModuleIds = triedIds.toList(),
             triedModuleNames = triedNames.toList(),
@@ -291,21 +315,21 @@ class SourceModules @Inject constructor(
         slotIn(installed, _downloadOrder.value, ::setDownloadOrder)
     }
 
-    // a module installed since goes into an order just ahead of youtube (except jiosaavn fallback which goes right after youtube)
+    // slot newly installed modules in canonical order: JioSaavn ahead of YouTube, others after YouTube
     private fun slotIn(installed: List<String>, current: List<String>, save: (List<String>) -> Unit) {
         val missing = installed.filter { it !in current }
         if (missing.isEmpty()) return
-        val beforeYouTube = missing.filter { it != JioSaavnModule.Id }
-        val afterYouTube = missing.filter { it == JioSaavnModule.Id }
-        val at = current.indexOf(YouTubeId).let { if (it < 0) current.size else it }
-        val withBefore = current.take(at) + beforeYouTube + current.drop(at)
-        val ytAt = withBefore.indexOf(YouTubeId)
-        val updated = if (ytAt < 0) withBefore + afterYouTube else withBefore.take(ytAt + 1) + afterYouTube + withBefore.drop(ytAt + 1)
+        val beforeYouTube = missing.filter { it == JioSaavnModule.Id }
+        val afterYouTube = missing.filter { it != JioSaavnModule.Id }
+        val withBefore = if (beforeYouTube.isEmpty()) current else beforeYouTube + current
+        val updated = if (afterYouTube.isEmpty()) withBefore else withBefore + afterYouTube
         save(updated)
     }
 
     companion object {
         private const val Tag = "SourceModules"
+        private const val OrderMigrationV1Key = "order_jiosaavn_yt_apple_mono_v1"
+        private const val DownloadOrderMigrationV1Key = "download_order_jiosaavn_yt_apple_mono_v1"
         // how long each enabled module may take to find a song before the next module is tried
         internal const val DefaultModuleTimeoutMs = 6_000L
         // the choice every module names its stream quality with, and the option data saver steps down to
@@ -313,6 +337,6 @@ class SourceModules @Inject constructor(
         private const val SaverOption = "high"
         /** youtube music in the provider order: not a module, and needs no account */
         const val YouTubeId = "youtube"
-        private val KnownOrder = listOf(MonochromeModule.Id, JioSaavnModule.Id, AppleMusicModule.Id, YouTubeId)
+        internal val KnownOrder = listOf(JioSaavnModule.Id, YouTubeId, AppleMusicModule.Id, MonochromeModule.Id)
     }
 }

@@ -320,20 +320,39 @@ class AudioSourceResolver @Inject constructor(
         emitUnavailableUiNotice: Boolean,
         includeLicensedProviders: Boolean,
         excludedProviderIds: Set<String> = emptySet(),
+        preferredRemoteModuleId: String? = null,
+        preferredRemoteProviderName: String? = null,
     ): AudioSourceResult {
         val excludedUris = failedStreamUris[metadata.id]?.toSet().orEmpty()
+        fun matchesPreferredRemote(moduleId: String?, providerLabel: String): Boolean {
+            if (preferredRemoteModuleId.isNullOrBlank() && preferredRemoteProviderName.isNullOrBlank()) return true
+            val idMatch = !preferredRemoteModuleId.isNullOrBlank() &&
+                (moduleId.equals(preferredRemoteModuleId, ignoreCase = true) ||
+                    providerLabel.equals(preferredRemoteModuleId, ignoreCase = true))
+            val nameMatch = !preferredRemoteProviderName.isNullOrBlank() &&
+                providerLabel.equals(preferredRemoteProviderName, ignoreCase = true)
+            return idMatch || nameMatch
+        }
         resolvedCache[metadata.id]?.takeIf { !it.isExpired() }?.let { cachedEntry ->
             val cached = cachedEntry.stream
+            val isLocalCached = cached.sourceType == AuthorizedSourceType.LOCAL_DEVICE
             val providerExcluded = cachedEntry.moduleId in excludedProviderIds ||
                 cached.providerLabel in excludedProviderIds
-            if (!providerExcluded && cached.uri !in excludedUris && isStreamValidForMetadata(cached, metadata)) {
+            val orderMismatch = !isLocalCached && !matchesPreferredRemote(cachedEntry.moduleId, cached.providerLabel)
+            if (orderMismatch) {
+                android.util.Log.i(
+                    "SourceModules",
+                    "cache-skip[${metadata.title}]: cached remote provider=${cachedEntry.moduleId ?: cached.providerLabel} != top=${preferredRemoteModuleId ?: preferredRemoteProviderName}",
+                )
+            } else if (!providerExcluded && cached.uri !in excludedUris && isStreamValidForMetadata(cached, metadata)) {
                 _activeAuthorizedSource.value = cached
                 _unavailableNotice.value = null
                 return cached
-            }
-            resolvedCache.remove(metadata.id, cachedEntry)
-            if (!isStreamValidForMetadata(cached, metadata)) {
-                runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
+            } else if (!isLocalCached || !isStreamValidForMetadata(cached, metadata)) {
+                resolvedCache.remove(metadata.id, cachedEntry)
+                if (!isStreamValidForMetadata(cached, metadata)) {
+                    runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
+                }
             }
         }
 
@@ -377,7 +396,15 @@ class AudioSourceResolver @Inject constructor(
             val isLocalCached = sqlCached.sourceType == AuthorizedSourceType.LOCAL_DEVICE
             val providerExcluded = sqlCached.providerLabel in excludedProviderIds ||
                 sqlCached.providerLabel.lowercase() in excludedProviderIds
+            val orderMismatch = !isLocalCached && !matchesPreferredRemote(null, sqlCached.providerLabel)
+            if (orderMismatch) {
+                android.util.Log.i(
+                    "SourceModules",
+                    "sql-cache-skip[${metadata.title}]: cached remote provider=${sqlCached.providerLabel} != top=${preferredRemoteModuleId ?: preferredRemoteProviderName}",
+                )
+            }
             val verifiedStream = when {
+                orderMismatch -> null
                 providerExcluded -> null
                 sqlCached.uri in excludedUris -> null
                 isLocalCached -> sqlCached
@@ -395,7 +422,7 @@ class AudioSourceResolver @Inject constructor(
                 _activeAuthorizedSource.value = verifiedStream
                 _unavailableNotice.value = null
                 return verifiedStream
-            } else if (!providerExcluded) {
+            } else if (!providerExcluded && !orderMismatch) {
                 runCatching { authorizedAudioRepository?.deleteBySongId(metadata.id) }
             }
         } else if (sqlCached != null) {

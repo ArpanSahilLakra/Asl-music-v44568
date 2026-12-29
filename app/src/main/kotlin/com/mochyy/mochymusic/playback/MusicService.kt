@@ -4929,18 +4929,46 @@ class MusicService :
             if (com.mochyy.mochymusic.utils.OfflineMode.isOn) throw com.music.innertube.OfflineModeException()
 
             Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
+            val ytStartMs = System.currentTimeMillis()
+            val ytTimeoutMs = 12_000L
             val playbackData = runBlocking(Dispatchers.IO) {
-                YTPlayerUtils.playerResponseForPlayback(
-                    mediaId,
-                    audioQuality = audioQuality,
-                    connectivityManager = connectivityManager,
-                    preferStudio = studioForVideos,
+                kotlinx.coroutines.withTimeoutOrNull(ytTimeoutMs) {
+                    YTPlayerUtils.playerResponseForPlayback(
+                        mediaId,
+                        audioQuality = audioQuality,
+                        connectivityManager = connectivityManager,
+                        preferStudio = studioForVideos,
+                    )
+                } ?: Result.failure(
+                    java.net.SocketTimeoutException("YouTube timed out after ${ytTimeoutMs}ms"),
                 )
+            }.onSuccess {
+                val ytElapsedMs = System.currentTimeMillis() - ytStartMs
+                android.util.Log.i("SourceModules", "ok[$mediaId]: youtube playable stream resolved in ${ytElapsedMs}ms")
             }.getOrElse { throwable ->
+                val ytElapsedMs = System.currentTimeMillis() - ytStartMs
+                val reason = throwable.message ?: throwable::class.java.simpleName
+                val hasFallback = dataStore.get(ForcePlaybackKey, true) &&
+                    sourceModules.order.value.any {
+                        it != com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
+                            it !in recentFailures(mediaId) &&
+                            sourceModules.isUsable(it)
+                    }
+                android.util.Log.w(
+                    "SourceModules",
+                    "fail[$mediaId]: youtube failed ($reason) in ${ytElapsedMs}ms; hasFallback=$hasFallback",
+                )
                 when (throwable) {
                     is PlaybackException -> throw throwable
 
                     is java.net.ConnectException, is java.net.UnknownHostException -> {
+                        if (hasFallback) {
+                            throw PlaybackException(
+                                getString(R.string.error_no_internet),
+                                throwable,
+                                PlaybackException.ERROR_CODE_REMOTE_ERROR
+                            )
+                        }
                         throw PlaybackException(
                             getString(R.string.error_no_internet),
                             throwable,
@@ -4949,6 +4977,19 @@ class MusicService :
                     }
 
                     is java.net.SocketTimeoutException -> {
+                        if (hasFallback) {
+                            throw PlaybackException(
+                                getString(R.string.error_timeout),
+                                throwable,
+                                PlaybackException.ERROR_CODE_REMOTE_ERROR
+                            )
+                        }
+                        if (mediaId !in listeningOnlyStreams) {
+                            notifyPlaybackError(
+                                getString(R.string.error_stream_unavailable_title),
+                                reason,
+                            )
+                        }
                         throw PlaybackException(
                             getString(R.string.error_timeout),
                             throwable,
@@ -4957,12 +4998,6 @@ class MusicService :
                     }
 
                     else -> {
-                        val hasFallback = dataStore.get(ForcePlaybackKey, true) &&
-                            sourceModules.order.value.any {
-                                it != com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
-                                    it !in recentFailures(mediaId) &&
-                                    sourceModules.isUsable(it)
-                            }
                         // Surface the reason rather than a silent stall; skip if another provider can take over.
                         if (!hasFallback && mediaId !in listeningOnlyStreams) {
                             notifyPlaybackError(
@@ -5102,12 +5137,14 @@ class MusicService :
         if (!skip.add(failed)) return false
         failedSourcesAt.putIfAbsent(mediaId, System.currentTimeMillis())
         val next = sourceModules.order.value.firstOrNull {
-            it != com.mochyy.mochymusic.modules.SourceModules.YouTubeId &&
-                it !in skip &&
+            it !in skip &&
                 sourceModules.isUsable(it)
-        } ?: return false
+        } ?: run {
+            android.util.Log.w("SourceModules", "exhausted[$mediaId]: no usable fallback left after $failed (skip=$skip)")
+            return false
+        }
         Timber.tag(TAG).i("Force playback: $mediaId failed from $failed, trying $next")
-        android.util.Log.i("SourceModules", "Force playback: ${sourceModules.nameOf(failed)} failed on $mediaId, trying ${sourceModules.nameOf(next)}")
+        android.util.Log.i("SourceModules", "Force playback: ${sourceModules.nameOf(failed)} failed on $mediaId, trying ${sourceModules.nameOf(next)} (skip=$skip)")
         resolvedStreamSources.remove(mediaId)
         songUrlCache.remove(mediaId)
         val failedUri = playingStreams.remove(mediaId)?.streamUrl
@@ -5939,11 +5976,14 @@ class MusicService :
 
                 runCatching {
                     val metadata = resolveMediaMetadataFor(id, item)
+                    val topUsableId = sourceModules.order.value.firstOrNull { sourceModules.isUsable(it) }
                     val resolved = metadata?.let {
                         audioSourceResolver.resolve(
                             it,
                             emitUnavailableUiNotice = false,
                             includeLicensedProviders = false,
+                            preferredRemoteModuleId = topUsableId,
+                            preferredRemoteProviderName = topUsableId?.let { id -> sourceModules.nameOf(id) },
                         )
                     } as? com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream
 
@@ -6474,20 +6514,29 @@ class MusicService :
             forcedModuleStream(mediaId, forced)?.let { return it }
         }
 
+        val routeStartMs = System.currentTimeMillis()
         val metadata = resolveMediaMetadataFor(mediaId, mediaItem)
         val recentSkip = recentFailures(mediaId)
+        val topUsableId = sourceModules.order.value.firstOrNull { it !in recentSkip && sourceModules.isUsable(it) }
         // 1. Check local device library and verified authorized cache for this songId first
+        //    (stale cached remote mappings from lower-priority providers are bypassed without deleting downloads)
         if (metadata != null) {
             val resolved = audioSourceResolver.resolve(
                 metadata = metadata,
                 emitUnavailableUiNotice = false,
                 includeLicensedProviders = false,
                 excludedProviderIds = recentSkip,
+                preferredRemoteModuleId = topUsableId,
+                preferredRemoteProviderName = topUsableId?.let { sourceModules.nameOf(it) },
             )
             if (resolved is com.mochyy.mochymusic.playback.audio.AudioSourceResult.AuthorizedStream) {
                 val isLocal =
                     resolved.sourceType == com.mochyy.mochymusic.playback.audio.AuthorizedSourceType.LOCAL_DEVICE
                 val cachedModuleId = audioSourceResolver.getCachedModuleId(mediaId)
+                android.util.Log.i(
+                    "SourceModules",
+                    "cache-hit[$mediaId]: ${if (isLocal) "local_device" else (cachedModuleId ?: resolved.providerLabel)} in ${System.currentTimeMillis() - routeStartMs}ms",
+                )
                 resolvedSourceIds[mediaId] = cachedModuleId ?: resolved.providerLabel
                 forgetModuleFacts(mediaId)
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
@@ -6547,19 +6596,37 @@ class MusicService :
         }
         var triedModuleNames: List<String> = emptyList()
         if (trackQuery != null) {
+            android.util.Log.i(
+                "SourceModules",
+                "routeStream[$mediaId]: walking order=${sourceModules.order.value.joinToString(" -> ")} skip=$recentSkip",
+            )
             when (val route = sourceModules.route(trackQuery, recentSkip)) {
                 is com.mochyy.mochymusic.modules.SourceModules.Route.Module -> {
+                    android.util.Log.i(
+                        "SourceModules",
+                        "routeStream[$mediaId]: selected ${route.module.info.id} in ${System.currentTimeMillis() - routeStartMs}ms",
+                    )
                     audioSourceResolver.cacheModuleMatch(mediaId, metadata, route.module, route.stream)
                     return moduleStream(mediaId, route.module, route.stream)
                 }
                 is com.mochyy.mochymusic.modules.SourceModules.Route.Exhausted -> {
                     triedModuleNames = route.triedModuleNames
+                    android.util.Log.w(
+                        "SourceModules",
+                        "routeStream[$mediaId]: exhausted after ${System.currentTimeMillis() - routeStartMs}ms; tried=$triedModuleNames skip=$recentSkip",
+                    )
                 }
-                com.mochyy.mochymusic.modules.SourceModules.Route.YouTube -> return youTubeRoute(mediaId)
+                com.mochyy.mochymusic.modules.SourceModules.Route.YouTube -> {
+                    android.util.Log.i(
+                        "SourceModules",
+                        "routeStream[$mediaId]: selected youtube after ${System.currentTimeMillis() - routeStartMs}ms",
+                    )
+                    return youTubeRoute(mediaId)
+                }
             }
         }
 
-        // 3. Every enabled module exhausted — surface the unavailable dialog with tried modules
+        // 3. Every enabled provider exhausted — surface the unavailable dialog with tried modules
         if (emitUnavailableNotice) {
             if (metadata != null) {
                 audioSourceResolver.publishUnavailableNotice(
@@ -6669,6 +6736,8 @@ class MusicService :
 
     /** null hands the song to YouTube, which is all YouTube needs */
     private fun youTubeRoute(mediaId: String): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
+        resolvedSourceIds[mediaId] = com.mochyy.mochymusic.modules.SourceModules.YouTubeId
+        android.util.Log.i("SourceModules", "routeStream[$mediaId]: handing off to YouTube player")
         return null
     }
 

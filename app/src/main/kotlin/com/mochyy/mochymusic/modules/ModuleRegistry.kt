@@ -211,12 +211,22 @@ class ModuleRegistry @Inject constructor(
     }
 
     // the order modules are listed and asked in: what was dragged on the modules page, else the provider order the songs already use
-    private fun savedOrder(): List<String> =
-        (prefs.getString(ModuleOrderKey, null) ?: prefs.getString("provider_order", null))
+    private fun savedOrder(): List<String> {
+        val raw = (prefs.getString(ModuleOrderKey, null) ?: prefs.getString("provider_order", null))
             ?.split(',')
             ?.filter { it.isNotBlank() }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf(MonochromeModule.Id, JioSaavnModule.Id, AppleMusicModule.Id)
+            .orEmpty()
+        if (!prefs.getBoolean(ModuleOrderMigrationV1Key, false)) {
+            val extras = raw.filter { it !in DefaultModuleOrder && it != SourceModules.YouTubeId }
+            val migrated = DefaultModuleOrder + extras
+            prefs.edit {
+                putString(ModuleOrderKey, migrated.joinToString(","))
+                putBoolean(ModuleOrderMigrationV1Key, true)
+            }
+            return migrated
+        }
+        return raw.takeIf { it.isNotEmpty() } ?: DefaultModuleOrder
+    }
 
     /** a new order for the modules listed; the ones it leaves out keep their places after them */
     fun setOrder(ids: List<String>) {
@@ -604,6 +614,8 @@ class ModuleRegistry @Inject constructor(
         private const val LocalModulesKey = "local_modules"
         private const val CodeModulesKey = "code_modules"
         private const val ModuleOrderKey = "module_order"
+        private const val ModuleOrderMigrationV1Key = "module_order_jiosaavn_apple_mono_v1"
+        private val DefaultModuleOrder = listOf(JioSaavnModule.Id, AppleMusicModule.Id, MonochromeModule.Id)
         // a zip is only searched this far for its manifest, and a manifest bigger than this isn't one
         private const val MaxZipEntries = 200
         private const val MaxManifestBytes = 256 * 1024

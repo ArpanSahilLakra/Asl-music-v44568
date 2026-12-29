@@ -1,8 +1,8 @@
 {
-  "versionCode": 107,
-  "versionName": "1.6.9",
+  "versionCode": 108,
+  "versionName": "1.6.10",
   "minSdk": 26,
-  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.6.9-b107/app-release.apk",
-  "releaseNotes": "ASL Beats 1.6.9 (build 107): New signed release.",
+  "apkUrl": "https://github.com/ArpanSahilLakra/Asl-music-v44568/releases/download/v1.6.10-b108/app-release.apk",
+  "releaseNotes": "ASL Beats 1.6.10 (build 108): Added Year Recap Share Card (1080x1920 Story PNG) and on-device MP4 Recap Video generator on Stats screen.",
   "forceUpdate": false
 }
